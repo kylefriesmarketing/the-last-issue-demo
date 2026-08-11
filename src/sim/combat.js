@@ -1,0 +1,470 @@
+// Damage, hit-stop, knockback, and the thrown body.
+//
+// Hit-stop is the ONE piece of juice that lives in the sim, because it gates
+// entity updates and therefore is simulation state. It is an integer tick counter
+// per entity, never a global timescale hack.
+//
+//   LOCAL  freezes attacker and victim only (the Smash model — uninvolved actors
+//          keep moving). Crowd hits are always LOCAL.
+//   GLOBAL freezes the sim. Budgeted to one per 250ms; later requests inside the
+//          window silently downgrade to LOCAL. Without that budget, 200 hits/sec
+//          locks the game solid.
+//   RENDER is sub-tick (one 60fps frame): the sim is untouched and the renderer
+//          holds its interpolation alpha instead. 30Hz can't express 33ms.
+
+import {
+  HITSTOP, KNOCKBACK, THROW, ENCOUNTER, BRICK, TOKENS, AGGRO,
+  TYPE, ST, EV, STAT, FLAG, msToTicks, f60ToTicks, SIM, WORLD,
+} from './tuning.js';
+import { atan2Brad, sin, cos } from './lut.js';
+import { rngNext } from './rng.js';
+import { releaseTokens } from './tokens.js';
+import { stat, hasFlag } from './stats.js';
+import { wakeAround } from './run.js';
+import { PA } from './world.js';
+
+const PA_DEAD = PA.DEAD;
+
+const GLOBAL_BUDGET_TICKS = msToTicks(HITSTOP.GLOBAL_BUDGET_MS);   // 8 ticks
+
+// ---------- hit-stop ----------
+
+export function hitStop(world, eventKey, a, b, mul) {
+  const spec = HITSTOP.BY_EVENT[eventKey];
+  if (!spec) return;
+  let f60 = spec[0] * (mul || 1);
+  if (f60 > 18) f60 = 18;                       // hard cap, Appendix A
+  const scope = spec[1];
+
+  if (scope === 'RENDER') {
+    // view-only: the renderer holds interpolation for a frame or two.
+    world.renderHold = world.renderHold > f60 ? world.renderHold : f60;
+    return;
+  }
+
+  const ticks = f60ToTicks(f60);
+  if (ticks <= 0) return;
+
+  if (scope === 'GLOBAL') {
+    if (world.tick - world.lastGlobalFreezeTick >= GLOBAL_BUDGET_TICKS) {
+      world.globalFreeze = ticks;
+      world.lastGlobalFreezeTick = world.tick;
+      return;
+    }
+    // budget spent this window → downgrade, do not skip
+  }
+
+  if (a >= 0 && world.freezeTicks[a] < ticks) world.freezeTicks[a] = ticks;
+  if (b >= 0 && world.freezeTicks[b] < ticks) world.freezeTicks[b] = ticks;
+}
+
+// ---------- knockback ----------
+
+export function applyKnockback(world, id, key, nx, ny, mul) {
+  const k = KNOCKBACK[key];
+  const weight = world.type[id] === TYPE.PLAYER ? KNOCKBACK.WEIGHT.elite : KNOCKBACK.WEIGHT.crowd;
+  const kb = (k.base + k.growth * (world.dmgAcc[id] / 100)) * (mul === undefined ? 1 : mul);
+  const speed = KNOCKBACK.speedFrom(kb, weight) * SIM.BW;   // bw/s → world units/s
+  world.kbx[id] = nx * speed;
+  world.kby[id] = ny * speed;
+  const hs = k.hitstun;
+  if (world.hitstun[id] < hs) world.hitstun[id] = hs;
+  if (world.state[id] !== ST.THROWN) world.state[id] = ST.HITSTUN;
+}
+
+// Strike Assist: bend the launch vector back toward the screen so the best hits
+// don't throw bodies out of frame. ⚑ GoW — "the larger the delta, the larger the
+// correction". Screen-inward is approximated in the sim as toward the player,
+// which is what the camera is following.
+export function strikeAssist(world, nx, ny, fromX, fromY, toCentreX, toCentreY, k) {
+  let ix = toCentreX - fromX;
+  let iy = toCentreY - fromY;
+  const l = Math.sqrt(ix * ix + iy * iy);
+  if (l < 1e-4) { world.saX = nx; world.saY = ny; return; }
+  ix /= l; iy /= l;
+  // only correct the component heading away from the focus
+  const away = -(nx * ix + ny * iy);
+  const t = away > 0 ? k * away : 0;
+  let rx = nx * (1 - t) + ix * t;
+  let ry = ny * (1 - t) + iy * t;
+  const rl = Math.sqrt(rx * rx + ry * ry);
+  if (rl > 1e-5) { rx /= rl; ry /= rl; }
+  world.saX = rx;
+  world.saY = ry;
+}
+
+// ---------- damage ----------
+
+// Returns true if the hit killed.
+// `by` is the player index responsible, or -1. It carries the whole M2 stat block
+// into the hit: knockback scaling, lifesteal, chain kills, and the damage-taken
+// multiplier when the victim is the hero.
+let chainDepth = 0;
+
+export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, finishing, by) {
+  if (!world.alive[victim]) return false;
+  const isPlayer = world.type[victim] === TYPE.PLAYER;
+  const isRelay = world.type[victim] === TYPE.RELAY;
+
+  if (isPlayer) {
+    amount = Math.round(amount * stat(world, victim, STAT.DAMAGE_TAKEN_MUL));
+    if (amount < 1) amount = 1;
+  }
+
+  world.hp[victim] -= amount;
+  world.dmgAcc[victim] += amount;
+  world.hitT[victim] = 6;
+
+  let nx = world.px[victim] - srcX;
+  let ny = world.py[victim] - srcY;
+  const l = Math.sqrt(nx * nx + ny * ny);
+  if (l < 1e-4) { nx = 1; ny = 0; } else { nx /= l; ny /= l; }
+
+  const dead = world.hp[victim] <= 0;
+
+  if (!isPlayer && !isRelay) {
+    // interrupting an attacker buys real space: it keeps its tokens for another
+    // half second, blocking anyone else from starting. ⚑ the power-play rule.
+    if (world.gridTok[victim] || world.atkTok[victim]) {
+      world.tokHold[victim] = msToTicks(TOKENS.POWER_PLAY_HOLD_MS);
+    }
+    if (world.state[victim] !== ST.THROWN && world.state[victim] !== ST.GRABBED) {
+      strikeAssist(world, nx, ny, world.px[victim], world.py[victim],
+        world.px[0], world.py[0], KNOCKBACK.STRIKE_ASSIST_K);
+      const kbMul = by >= 0 ? stat(world, by, STAT.KNOCKBACK_MUL) : 1;
+      applyKnockback(world, victim, kbKey, world.saX, world.saY, kbMul);
+    }
+  }
+
+  let mul = isPlayer ? 1 : HITSTOP.MUL.crowdVictim;
+  if (finishing) mul *= HITSTOP.MUL.finishingBlow;
+  hitStop(world, hitstopKey, -1, victim, mul);
+
+  const dir = atan2Brad(ny, nx);
+  if (dead) {
+    if (isPlayer) {
+      // ⚠️ never free the player's entity id — it is reserved, and recycling it
+      // hands the hero's slot to a hollow on the next spawn.
+      world.hp[victim] = 0;
+      world.pAction[victim] = PA_DEAD;
+      world.emit(EV.PLAYER_DEATH, world.px[victim], world.py[victim], dir, amount, victim);
+      return true;
+    }
+    if (isRelay) {
+      world.emit(EV.RELAY_DOWN, world.px[victim], world.py[victim], dir, 0, victim);
+      killAgent(world, victim);
+      return true;
+    }
+    world.emit(EV.KILL, world.px[victim], world.py[victim], dir, amount, victim);
+    if (by >= 0) onKill(world, by, world.px[victim], world.py[victim]);
+    if (world.state[victim] === ST.THROWN) {
+      // a dead body is still ammunition — let it finish its flight
+      world.hp[victim] = 0;
+    } else {
+      killAgent(world, victim);
+    }
+  } else {
+    if (isRelay) world.emit(EV.RELAY_HIT, world.px[victim], world.py[victim], dir, amount, victim);
+    world.emit(isPlayer ? EV.PLAYER_HIT : EV.HIT, world.px[victim], world.py[victim], dir, amount, victim);
+  }
+  return dead;
+}
+
+// Everything a kill pays out. One place, so a new card that reacts to kills has
+// one place to hook.
+function onKill(world, p, x, y) {
+  const heal = stat(world, p, STAT.HEAL_PER_KILL);
+  if (heal > 0 && world.hp[p] > 0) {
+    const max = world.pMaxHp[p];
+    if (world.hp[p] < max) {
+      world.hp[p] = Math.min(max, world.hp[p] + heal);
+      world.emit(EV.HEAL, world.px[p], world.py[p], 0, heal, p);
+    }
+  }
+  // HOLLOW HEART: you start almost empty and fill up on what you kill
+  if (hasFlag(world, p, FLAG.HP_PER_KILL)) {
+    world.pMaxHp[p] += 1;
+    world.hp[p] += 1;
+  }
+  // a kill is noise, and noise wakes the room
+  wakeAround(world, x, y, AGGRO.NOISE_RADIUS);
+
+  if (hasFlag(world, p, FLAG.CHAIN_KILL) && chainDepth < 3) {
+    chainDepth++;
+    chainTo(world, p, x, y);
+    chainDepth--;
+  }
+}
+
+// CHAIN KILL — the death jumps to the nearest hollow. Depth-capped, because a
+// crowd of 500 at one body width apart is an unbroken conductor and an uncapped
+// chain would clear the screen from one punch.
+function chainTo(world, p, x, y) {
+  const range = 3.2 * SIM.BW;
+  const r2 = range * range;
+  const N = world.hashW;
+  let cx = (x / WORLD.HASH_CELL) | 0;
+  let cy = (y / WORLD.HASH_CELL) | 0;
+  if (cx < 0) cx = 0; else if (cx >= N) cx = N - 1;
+  if (cy < 0) cy = 0; else if (cy >= N) cy = N - 1;
+  let best = -1;
+  let bestD = r2;
+  const span = Math.ceil(range / WORLD.HASH_CELL) + 1;
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (world.hitT[j] > 0) continue;
+        const dx = world.px[j] - x;
+        const dy = world.py[j] - y;
+        const d = dx * dx + dy * dy;
+        if (d < bestD) { bestD = d; best = j; }
+      }
+    }
+  }
+  if (best < 0) return;
+  world.emit(EV.CHAIN, world.px[best], world.py[best], atan2Brad(world.py[best] - y, world.px[best] - x), 0, best);
+  const dmg = Math.round(14 * stat(world, p, STAT.DAMAGE_MUL));
+  const dead = damage(world, best, dmg, x, y, 'jab', 'lightJab', false, p);
+  if (dead) world.pKills[p]++;
+}
+
+// A radial burst. Used by SHOCKWAVE on a finisher and by DEMOLITION when a thrown
+// body lands.
+export function shockwave(world, x, y, radius, dmg, p) {
+  const r2 = radius * radius;
+  const N = world.hashW;
+  let cx = (x / WORLD.HASH_CELL) | 0;
+  let cy = (y / WORLD.HASH_CELL) | 0;
+  if (cx < 0) cx = 0; else if (cx >= N) cx = N - 1;
+  if (cy < 0) cy = 0; else if (cy >= N) cy = N - 1;
+  const span = Math.ceil(radius / WORLD.HASH_CELL) + 1;
+  const d = Math.round(dmg);
+  world.emit(EV.SHOCKWAVE, x, y, 0, radius, p);
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (!world.alive[j]) continue;
+        const ty = world.type[j];
+        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (world.state[j] === ST.GRABBED) continue;
+        const dx = world.px[j] - x;
+        const dy = world.py[j] - y;
+        if (dx * dx + dy * dy > r2) continue;
+        const dead = damage(world, j, d, x, y, 'heavy', 'medium', false, p);
+        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+      }
+    }
+  }
+}
+
+// The AURA slot, ticked at 5Hz rather than every tick: a persistent field is not
+// a per-frame decision and 500 distance checks six times a second is free.
+export function auraTick(world, p) {
+  const radius = stat(world, p, STAT.AURA_RADIUS) * SIM.BW;
+  const dps = stat(world, p, STAT.AURA_DPS);
+  if (radius <= 0 || dps <= 0) return;
+  const dmg = Math.max(1, Math.round(dps * (AURA_EVERY / SIM.TICK_HZ)));
+  shockwaveQuiet(world, world.px[p], world.py[p], radius, dmg, p);
+  if (hasFlag(world, p, FLAG.AURA_SELF_HARM)) {
+    // PLAGUE HEART: the field does not know you from them
+    damage(world, p, Math.max(1, Math.round(dmg * 0.35)), world.px[p], world.py[p], 'jab', 'crowdChip', false, -1);
+  }
+}
+
+export const AURA_EVERY = 6;   // ticks
+
+// Same sweep as shockwave, without the event or the knockback — an aura that
+// emitted a ring six times a second would bury the event channel.
+function shockwaveQuiet(world, x, y, radius, dmg, p) {
+  const r2 = radius * radius;
+  const N = world.hashW;
+  let cx = (x / WORLD.HASH_CELL) | 0;
+  let cy = (y / WORLD.HASH_CELL) | 0;
+  if (cx < 0) cx = 0; else if (cx >= N) cx = N - 1;
+  if (cy < 0) cy = 0; else if (cy >= N) cy = N - 1;
+  const span = Math.ceil(radius / WORLD.HASH_CELL) + 1;
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (world.state[j] === ST.GRABBED || world.state[j] === ST.THROWN) continue;
+        const dx = world.px[j] - x;
+        const dy = world.py[j] - y;
+        if (dx * dx + dy * dy > r2) continue;
+        const dead = damage(world, j, dmg, x, y, 'jab', 'crowdChip', false, p);
+        if (dead) world.pKills[p]++;
+      }
+    }
+  }
+}
+
+export function killAgent(world, id) {
+  releaseTokens(world, id);
+  if (world.holder[id] >= 0) {
+    const h = world.holder[id];
+    if (h < world.playerCount) world.pHeld[h] = -1;
+    world.holder[id] = -1;
+  }
+  world.kill(id);
+}
+
+// ---------- the thrown body: the core toy ----------
+
+export function launchThrow(world, id, dirBrad, speedBw, byPlayer) {
+  const nx = cos(dirBrad);
+  const ny = sin(dirBrad);
+  world.state[id] = ST.THROWN;
+  world.stT[id] = 120;                       // safety fuse, ticks
+  world.throwHits[id] = 0;
+  world.holder[id] = -1;
+  world.thrownBy[id] = byPlayer === undefined ? -1 : byPlayer;
+  world.hitstun[id] = KNOCKBACK.throw.hitstun;
+  world.kbx[id] = nx * speedBw * SIM.BW;
+  world.kby[id] = ny * speedBw * SIM.BW;
+  world.facing[id] = dirBrad;
+  releaseTokens(world, id);
+  world.emit(EV.THROW, world.px[id], world.py[id], dirBrad, speedBw, id);
+}
+
+// SCATTER and CLUSTER MUNITION widen the cap. The cap itself stays — §5.4 has it
+// preventing lane-clearing degeneracy, and a card should raise a ceiling, not
+// delete it.
+function maxVictims(world, id) {
+  const by = world.thrownBy[id];
+  return THROW.MAX_VICTIMS + (by >= 0 ? stat(world, by, STAT.THROW_VICTIMS_ADD) : 0);
+}
+
+// Called from the combat phase for every entity in ST.THROWN.
+export function updateThrown(world, id) {
+  const speedW = Math.sqrt(world.kbx[id] * world.kbx[id] + world.kby[id] * world.kby[id]);
+  const speedBw = speedW / SIM.BW;
+
+  // settle → tumble → gone
+  if (speedBw < THROW.PROJECTILE_MIN_SPEED || world.stT[id] === 0) {
+    world.state[id] = ST.TUMBLE;
+    world.stT[id] = 10;
+    if (world.hp[id] <= 0) {
+      world.emit(EV.KILL, world.px[id], world.py[id], world.facing[id], 0, id);
+      killAgent(world, id);
+    }
+    return;
+  }
+  world.stT[id]--;
+
+  // wall bounce
+  if (speedBw >= THROW.WALL_BOUNCE.minSpeed) {
+    const nx = world.px[id] + world.kbx[id] * (1 / SIM.TICK_HZ);
+    const ny = world.py[id] + world.kby[id] * (1 / SIM.TICK_HZ);
+    const hitX = world.solidAt(nx, world.py[id]);
+    const hitY = world.solidAt(world.px[id], ny);
+    if (hitX || hitY) {
+      if (hitX) world.kbx[id] = -world.kbx[id] * THROW.WALL_BOUNCE.restitution;
+      if (hitY) world.kby[id] = -world.kby[id] * THROW.WALL_BOUNCE.restitution;
+      if (!hitX && !hitY) {
+        world.kbx[id] = -world.kbx[id] * THROW.WALL_BOUNCE.restitution;
+        world.kby[id] = -world.kby[id] * THROW.WALL_BOUNCE.restitution;
+      }
+      world.hitstun[id] += THROW.WALL_BOUNCE.hitstunBonus;
+      world.hp[id] -= THROW.WALL_BOUNCE.damage;
+      world.emit(EV.WALL_BOUNCE, world.px[id], world.py[id], world.facing[id], speedBw, id);
+      return;
+    }
+  }
+
+  if (world.throwHits[id] >= maxVictims(world, id)) return;
+
+  // bowl through whoever is in the way
+  const r = WORLD.AGENT_R * 2.1;
+  const r2 = r * r;
+  const items = world.cellItems;
+  const cellStart = world.cellStart;
+  const N = world.hashW;
+  const c = world.agentCell[id];
+  if (c < 0) return;
+  const cx = c % N;
+  const cy = (c / N) | 0;
+
+  for (let oy = -1; oy <= 1; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -1; ox <= 1; ox++) {
+      const ax = cx + ox;
+      if (ax < 0 || ax >= N) continue;
+      const nc = ay * N + ax;
+      const s = cellStart[nc];
+      const e = cellStart[nc + 1];
+      for (let k = s; k < e; k++) {
+        const j = items[k];
+        if (j === id || !world.alive[j]) continue;
+        if (world.type[j] === TYPE.PLAYER) continue;
+        if (world.state[j] === ST.THROWN) continue;
+        const dx = world.px[j] - world.px[id];
+        const dy = world.py[j] - world.py[id];
+        if (dx * dx + dy * dy > r2) continue;
+
+        const sp = Math.sqrt(world.kbx[id] * world.kbx[id] + world.kby[id] * world.kby[id]) / SIM.BW;
+        if (sp < THROW.PROJECTILE_MIN_SPEED) return;
+        const by0 = world.thrownBy[id];
+        const dmg = THROW.DAMAGE(sp) * (by0 >= 0 ? stat(world, by0, STAT.THROW_DAMAGE_MUL) : 1);
+        world.emit(EV.BODY_BODY, world.px[j], world.py[j], world.facing[id], sp, j);
+        hitStop(world, 'bodyToBody', id, j, 1);
+        damage(world, j, dmg, world.px[id], world.py[id], 'heavy', 'bodyToBody', false, by0);
+        // the projectile takes half of what it dishes out, and sheds speed
+        world.hp[id] -= dmg * THROW.SELF_DAMAGE_FRACTION;
+        world.kbx[id] *= (1 - THROW.SPEED_LOSS_PER_VICTIM);
+        world.kby[id] *= (1 - THROW.SPEED_LOSS_PER_VICTIM);
+        world.throwHits[id]++;
+        const by = world.thrownBy[id];
+        if (by >= 0) {
+          world.pBowled[by]++;
+          world.pDamageDealt[by] += dmg | 0;
+          if (!world.alive[j]) world.pKills[by]++;
+        }
+        if (world.throwHits[id] >= maxVictims(world, id)) return;
+      }
+    }
+  }
+}
+
+// ---------- crowd swing resolution ----------
+
+export function hollowSwing(world, id, playerId) {
+  const dx = world.px[playerId] - world.px[id];
+  const dy = world.py[playerId] - world.py[id];
+  const range = ENCOUNTER.HOLLOW_ATTACK_RANGE * SIM.BW + WORLD.AGENT_R + WORLD.PLAYER_R;
+  if (dx * dx + dy * dy > range * range) {
+    world.emit(EV.SWING, world.px[id], world.py[id], world.facing[id], 0, id);
+    return;
+  }
+  // ⚑ Nijman step 4: enemies that miss are what make the player feel fast.
+  if (rngNext(world.simRng) > ENCOUNTER.HOLLOW_ACCURACY) {
+    world.emit(EV.SWING, world.px[id], world.py[id], world.facing[id], 0, id);
+    return;
+  }
+  if (world.pIframe[playerId] > 0) {
+    world.emit(EV.SWING, world.px[id], world.py[id], world.facing[id], 0, id);
+    return;
+  }
+  damage(world, playerId, ENCOUNTER.HOLLOW_DAMAGE, world.px[id], world.py[id], 'jab', 'playerHit', false);
+  world.pDamageTaken[playerId] += ENCOUNTER.HOLLOW_DAMAGE;
+  world.pIframe[playerId] = f60ToTicks(BRICK.IFRAME_ON_HIT_F60);
+}

@@ -1,0 +1,348 @@
+// The renderer. Reads the sim's typed arrays, lerps prev→curr, writes nothing back.
+//
+// Layer order and why each layer exists:
+//   ground   one Sprite over a RenderTexture. The arena is painted into it once;
+//            corpses and scorch are STAMPED into it forever after, so permanence
+//            costs one texture write at the moment of death and nothing per frame.
+//   hollows  ParticleContainer. ⚑ 1M particles at 60fps measured; ~5× cheaper per
+//            sprite than a Sprite. Dynamic: position, rotation, colour, uvs —
+//            colour because enemy STATE is the readable channel at horde scale,
+//            uvs because a four-frame walk cycle costs one attribute upload.
+//   actors   the player, in a normal Container. Always on top of the crowd.
+//            Hard rule: the player is never occluded.
+//   fx/words juice's pooled sprites, same atlas ⇒ same batch.
+//   flash    one full-screen quad.
+//
+// Draw calls land around six. The tripwire is 25.
+
+import {
+  Application, Container, Sprite, ParticleContainer, Particle,
+  RenderTexture, Texture, Graphics,
+} from '../../lib/pixi.min.mjs';
+import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK } from '../sim/tuning.js';
+import { swingVariant } from '../sim/crowd.js';
+import { PA } from '../sim/world.js';
+import { buildAtlas, F } from './atlas.js';
+
+const GROUND_PX = 2048;
+const G_SCALE = GROUND_PX / WORLD.SIZE;          // 21.33 px per world unit
+const HOLLOW_SCALE = 1.9 / 64;
+const PLAYER_SCALE = 2.7 / 64;
+const TAU = Math.PI * 2;
+
+// State colours. This is the cheapest and highest-value readability investment in
+// the whole system (§5.7): the player cannot track WHO, only how many are lit up.
+// Eight shades of the idle tone, indexed by entity id. Five hundred hollows in
+// one flat colour read as a single object; a few percent of per-agent variation
+// costs nothing (the colour attribute is already dynamic) and the pile resolves
+// into a crowd. This is the cheap half of "silhouette over detail".
+const IDLE_SHADES = new Uint32Array([
+  0x93a7bf, 0x8b9fb7, 0x9cb0c8, 0x869ab2,
+  0x99adc5, 0x8fa3bb, 0xa3b7cf, 0x8293ab,
+]);
+
+const TINT = {
+  idle: 0x93a7bf,        // far crowd: cool, quiet, background
+  loiter: 0x7c8ea6,      // tier B: dimmer still
+  holder: 0xffcf5c,      // has a grid token: in position, about to matter
+  windup: 0xff5545,      // ⚑ GoW colour scheme: red = incoming attack
+  active: 0xffffff,
+  stun: 0xdfe8f5,
+  thrown: 0xffa14a,      // mid-flight: unmistakably not one of the crowd any more
+  dead: 0x6a5a62,
+};
+
+export class Renderer {
+  constructor() {
+    this.app = null;
+    this.drawCalls = 0;
+  }
+
+  async init(canvas) {
+    this.app = new Application();
+    await this.app.init({
+      canvas,
+      antialias: false,
+      background: 0x14171f,
+      resolution: 1,
+      autoDensity: false,
+      preference: 'webgl',
+      powerPreference: 'high-performance',
+      autoStart: false,               // we drive the loop, not Pixi's ticker
+    });
+    buildAtlas();
+
+    this.stage = this.app.stage;
+    this.worldLayer = new Container();
+    this.stage.addChild(this.worldLayer);
+
+    this.groundRT = RenderTexture.create({ width: GROUND_PX, height: GROUND_PX });
+    this.groundSprite = new Sprite(this.groundRT);
+    this.groundSprite.scale.set(1 / G_SCALE);
+    this.worldLayer.addChild(this.groundSprite);
+
+    this.hollows = new ParticleContainer({
+      dynamicProperties: { position: true, rotation: true, color: true, uvs: true, vertex: false },
+      roundPixels: false,
+    });
+    this.worldLayer.addChild(this.hollows);
+
+    this.actors = new Container();
+    this.worldLayer.addChild(this.actors);
+
+    // ⚠️ "The player is always on top, never occluded" is a HARD RULE (§5.7), and
+    // a separate draw layer is only half of it. The first 500-hollow capture had
+    // the hero on top and still invisible, because the placeholder art gave him
+    // the same pale silhouette as the crowd. Separation at horde scale is
+    // COLOUR and CONTRAST, not z-order: a dark contact disc underneath, a warm
+    // tint on top, against a cool grey-blue mob.
+    this.playerRing = new Sprite(F.puff);
+    this.playerRing.anchor.set(0.5);
+    this.playerRing.scale.set(PLAYER_SCALE * 2.1);
+    this.playerRing.tint = 0x000000;
+    this.playerRing.alpha = 0.55;
+    this.actors.addChild(this.playerRing);
+
+    this.playerSprite = new Sprite(F.player0);
+    this.playerSprite.anchor.set(0.5);
+    this.playerSprite.scale.set(PLAYER_SCALE);
+    this.actors.addChild(this.playerSprite);
+
+    // pooled particles for the crowd, one per possible agent
+    this.pool = [];
+    for (let i = 0; i < SIM.MAX_AGENTS; i++) {
+      const p = new Particle({ texture: F.hollow0 });
+      p.anchorX = 0.5;
+      p.anchorY = 0.5;
+      p.scaleX = HOLLOW_SCALE;
+      p.scaleY = HOLLOW_SCALE;
+      this.pool.push(p);
+    }
+
+    // stamp batch: corpses and scorch, flushed into the ground once per frame
+    this.stampBatch = new Container();
+    this.stampPool = [];
+    this.stampN = 0;
+
+    // Ring debug. The attack/approach/loiter radii are the shape of the whole
+    // aggression system and you cannot tune what you cannot see.
+    this.rings = new Graphics();
+    this.rings.visible = false;
+    this.worldLayer.addChild(this.rings);
+
+    this.flash = new Sprite(Texture.WHITE);
+    this.flash.alpha = 0;
+    this.stage.addChild(this.flash);
+
+    this.walkFrames = [F.hollow0, F.hollow1, F.hollow2, F.hollow3];
+    this.windFrames = [F.hollowWind0, F.hollowWind1, F.hollowWind2];
+    this.countDrawCalls();
+    return this;
+  }
+
+  // Draw calls are a CI tripwire (>25 fails the build), so they have to be
+  // measured rather than estimated. Pixi does not expose a counter, so we count
+  // at the only place that can't lie: the GL context.
+  countDrawCalls() {
+    const gl = this.app.renderer.gl;
+    if (!gl || gl.__tliCounted) return;
+    gl.__tliCounted = true;
+    this._dc = 0;
+    const de = gl.drawElements.bind(gl);
+    const da = gl.drawArrays.bind(gl);
+    const dei = gl.drawElementsInstanced ? gl.drawElementsInstanced.bind(gl) : null;
+    gl.drawElements = (...a) => { this._dc++; return de(...a); };
+    gl.drawArrays = (...a) => { this._dc++; return da(...a); };
+    if (dei) gl.drawElementsInstanced = (...a) => { this._dc++; return dei(...a); };
+  }
+
+  get view() { return this.app.canvas; }
+
+  resize(w, h) {
+    this.app.renderer.resize(w, h);
+    this.flash.width = w;
+    this.flash.height = h;
+  }
+
+  // ---- the arena, painted once ------------------------------------------
+
+  paintArena(world) {
+    const c = document.createElement('canvas');
+    c.width = GROUND_PX; c.height = GROUND_PX;
+    const g = c.getContext('2d');
+    const N = world.cells;
+    const px = GROUND_PX / N;
+
+    // Cape Fall is always in the last hour of golden light (§2.1). Even a
+    // placeholder floor can carry the light signature — it costs nothing.
+    g.fillStyle = '#3b3630';
+    g.fillRect(0, 0, GROUND_PX, GROUND_PX);
+    g.fillStyle = '#453f37';
+    for (let y = 0; y < GROUND_PX; y += 128) {
+      for (let x = 0; x < GROUND_PX; x += 128) {
+        if (((x + y) / 128) % 2 === 0) g.fillRect(x, y, 128, 128);
+      }
+    }
+
+    // walls: merged horizontal runs, so this is a few hundred rects not 16,384
+    g.fillStyle = '#22242c';
+    for (let cy = 0; cy < N; cy++) {
+      let run = -1;
+      for (let cx = 0; cx <= N; cx++) {
+        const solid = cx < N && world.cost[cy * N + cx] === WORLD.WALL_COST;
+        if (solid && run < 0) run = cx;
+        else if (!solid && run >= 0) {
+          g.fillRect(run * px, cy * px, (cx - run) * px, px);
+          run = -1;
+        }
+      }
+    }
+    // a lit top edge on every wall, so buildings read as blocks not holes
+    g.fillStyle = '#5a5f70';
+    for (let cy = 1; cy < N; cy++) {
+      for (let cx = 0; cx < N; cx++) {
+        if (world.cost[cy * N + cx] === WORLD.WALL_COST &&
+            world.cost[(cy - 1) * N + cx] !== WORLD.WALL_COST) {
+          g.fillRect(cx * px, cy * px, px, px * 0.42);
+        }
+      }
+    }
+
+    const tex = Texture.from(c);
+    const s = new Sprite(tex);
+    this.app.renderer.render({ container: s, target: this.groundRT, clear: true });
+    s.destroy();
+  }
+
+  // ---- permanence --------------------------------------------------------
+  //
+  // Corpses and scorch go INTO the floor. They are then free forever: no entity,
+  // no update, no draw call. The room remembers, and it costs one blit.
+
+  stamp(tex, x, y, rot, scale, tint, alpha) {
+    let s = this.stampPool[this.stampN];
+    if (!s) {
+      s = new Sprite(tex);
+      s.anchor.set(0.5);
+      this.stampPool.push(s);
+      this.stampBatch.addChild(s);
+    }
+    s.texture = tex;
+    s.visible = true;
+    s.position.set(x * G_SCALE, y * G_SCALE);
+    s.rotation = rot;
+    s.scale.set(scale * G_SCALE);
+    s.tint = tint;
+    s.alpha = alpha;
+    this.stampN++;
+  }
+
+  // ⚠️ A corpse stamp must be DARKER than the floor. The first pass used the
+  // hollow's own pale tone at 0.85 alpha, and after 350 kills the arena had been
+  // repainted light grey — permanence was working perfectly and looked like a
+  // rendering bug. Stains darken; they never brighten.
+  stampCorpse(x, y, ang) {
+    this.stamp(F.scorch, x, y, 0, 0.030, 0x0e0810, 0.26);
+    this.stamp(F.corpse, x, y, ang, HOLLOW_SCALE * 1.02, 0x241d28, 0.50);
+  }
+
+  flushStamps() {
+    if (this.stampN === 0) return;
+    this.app.renderer.render({ container: this.stampBatch, target: this.groundRT, clear: false });
+    for (let i = 0; i < this.stampN; i++) this.stampPool[i].visible = false;
+    this.stampN = 0;
+  }
+
+  // ---- the frame ---------------------------------------------------------
+
+  frame(world, alpha, cam, juice) {
+    const kids = this.hollows.particleChildren;
+    kids.length = 0;
+    const t4 = (world.tick >> 2);
+
+    for (let i = 0; i < world.hi; i++) {
+      if (!world.alive[i]) continue;
+      if (world.type[i] !== TYPE.HOLLOW) continue;
+      if (world.tier[i] === TIER.C) continue;          // off-screen: not drawn at all
+
+      const p = this.pool[i];
+      p.x = world.ppx[i] + (world.px[i] - world.ppx[i]) * alpha;
+      p.y = world.ppy[i] + (world.py[i] - world.ppy[i]) * alpha;
+
+      // interpolate the short way around the circle, or a toy spins 350° to
+      // turn 10° and the whole crowd strobes
+      const a0 = world.pfacing[i];
+      const a1 = world.facing[i];
+      let d = ((a1 - a0) & 0xffff);
+      if (d > 32768) d -= 65536;
+      p.rotation = (a0 + d * alpha) * (TAU / 65536);
+
+      const st = world.state[i];
+      let tex, tint;
+      if (st === ST.WINDUP) { tex = this.windFrames[swingVariant(i)]; tint = TINT.windup; }
+      else if (st === ST.ACTIVE) { tex = F.hollowHit; tint = TINT.active; }
+      else if (st === ST.RECOVER) { tex = F.hollowHit; tint = TINT.windup; }
+      else if (st === ST.THROWN || st === ST.TUMBLE) { tex = F.corpse; tint = TINT.thrown; }
+      else if (st === ST.GRABBED) { tex = F.hollowStun; tint = TINT.stun; }
+      else if (st === ST.HITSTUN) { tex = F.hollowStun; tint = TINT.stun; }
+      else {
+        tex = this.walkFrames[(t4 + i) & 3];
+        tint = world.gridTok[i] ? TINT.holder
+          : (world.tier[i] === TIER.B ? TINT.loiter : IDLE_SHADES[i & 7]);
+      }
+      // hit flash overrides everything for a couple of ticks
+      if (world.hitT[i] > 3) tint = 0xffffff;
+      p.texture = tex;
+      p.tint = tint;
+      kids.push(p);
+    }
+    this.hollows.update();
+
+    // ---- player ----
+    const pl = this.playerSprite;
+    pl.x = world.ppx[0] + (world.px[0] - world.ppx[0]) * alpha;
+    pl.y = world.ppy[0] + (world.py[0] - world.ppy[0]) * alpha;
+    const a0 = world.pfacing[0];
+    let d = ((world.facing[0] - a0) & 0xffff);
+    if (d > 32768) d -= 65536;
+    pl.rotation = (a0 + d * alpha) * (TAU / 65536);
+    const act = world.pAction[0];
+    if (act === PA.WINDUP || act === PA.THROW_WINDUP || act === PA.GRAB_WINDUP) pl.texture = F.playerWind;
+    else if (act === PA.ACTIVE || act === PA.CHARGE) pl.texture = F.playerSwing;
+    else if (world.pHeld[0] >= 0) pl.texture = F.playerCarry;
+    else pl.texture = (world.tick & 8) ? F.player1 : F.player0;
+    pl.tint = world.pAction[0] === PA.DEAD ? 0x884444
+      : (world.pIframe[0] > 0 && (world.tick & 1)) ? 0xff9a6a : 0xffe2a8;
+    this.playerRing.position.set(pl.x, pl.y);
+
+    if (this.rings.visible) {
+      this.rings.clear();
+      this.rings.circle(pl.x, pl.y, TOKENS.RING.attack * SIM.BW).stroke({ width: 0.05, color: 0xff5545, alpha: 0.9 });
+      this.rings.circle(pl.x, pl.y, TOKENS.RING.approach * SIM.BW).stroke({ width: 0.05, color: 0xffcf5c, alpha: 0.7 });
+      this.rings.circle(pl.x, pl.y, TOKENS.RING.loiter * SIM.BW).stroke({ width: 0.05, color: 0x6fd3ff, alpha: 0.5 });
+      this.rings.circle(pl.x, pl.y, BRICK.REACH_BW * SIM.BW).stroke({ width: 0.04, color: 0xffffff, alpha: 0.55 });
+    }
+
+    // ---- camera ----
+    const w = this.app.renderer.width;
+    const h = this.app.renderer.height;
+    const z = cam.zoom;
+    this.worldLayer.scale.set(z);
+    this.worldLayer.rotation = juice.rot;
+    this.worldLayer.position.set(
+      w * 0.5 - cam.x * z + juice.offsetX(),
+      h * 0.5 - cam.y * z + juice.offsetY(),
+    );
+
+    this.flash.alpha = juice.flash;
+    if (juice.flash > 0) {
+      this.flash.tint = (Math.round(juice.flashR * 255) << 16) |
+        (Math.round(juice.flashG * 255) << 8) | Math.round(juice.flashB * 255);
+    }
+
+    this.flushStamps();
+    this._dc = 0;
+    this.app.render();
+    this.drawCalls = this._dc;
+  }
+}

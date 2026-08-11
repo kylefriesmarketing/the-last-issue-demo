@@ -1,0 +1,171 @@
+// The run: missions, the objective, and the two ways it ends.
+//
+// M2 ships ONE mission type — PURGE, destroy the relay-husk (§7.4). The relay is
+// the right first objective because it is the plague's own vector: §2.3's best
+// idea is that the Hollowing travels down the dependency, through the systems
+// Cape Fall built to summon heroes. Killing a relay is the only thing in the game
+// that permanently reduces the spread.
+//
+// A run ends two ways, and both produce a cover:
+//   DAWN    — you cleared MISSION.BEFORE_FINALE relays and walked out
+//   TURNED  — corruption hit 100, wherever you were standing
+//   DOWN    — the hollows got you
+//
+// ⚑ §7.6: a loss should cost 8-12 minutes and a win 25-35. Cheap loss, expensive
+// win — Slay the Spire's 18-million-run retention shape.
+
+import { MISSION, TYPE, ST, TIER, EV, WORLD, SIM, STAT } from './tuning.js';
+import { rngNext } from './rng.js';
+import { sin, cos } from './lut.js';
+import { bodyFits } from './arena.js';
+import { rollOffer } from './mutations.js';
+import { stat } from './stats.js';
+
+export const PHASE = { MISSION: 0, OFFER: 1, OVER: 2 };
+export const RESULT = { NONE: 0, DAWN: 1, TURNED: 2, DOWN: 3 };
+
+export function runInit(world) {
+  world.phase = PHASE.MISSION;
+  world.mission = 1;
+  world.result = RESULT.NONE;
+  world.relayId = -1;
+  world.relayMaxHp = 0;
+  world.turned = 0;
+  world.runStartTick = 0;
+  world.missionStartTick = 0;
+}
+
+// Place the relay somewhere the player has to walk to. Deterministic scan so two
+// runs of the same seed put it in the same place.
+export function spawnRelay(world, p) {
+  const px = world.px[p];
+  const py = world.py[p];
+  let bestX = 0, bestY = 0, best = -1;
+
+  for (let attempt = 0; attempt < 220; attempt++) {
+    const ang = (rngNext(world.simRng) * 65535) | 0;
+    const r = MISSION.RELAY_MIN_DIST + rngNext(world.simRng) * 12;
+    const x = px + cos(ang) * r;
+    const y = py + sin(ang) * r;
+    if (x < 4 || y < 4 || x > WORLD.SIZE - 4 || y > WORLD.SIZE - 4) continue;
+    if (!bodyFits(world, x, y)) continue;
+    const d = (x - px) * (x - px) + (y - py) * (y - py);
+    if (d > best) { best = d; bestX = x; bestY = y; }
+    if (best > MISSION.RELAY_MIN_DIST * MISSION.RELAY_MIN_DIST) break;
+  }
+  if (best < 0) return -1;
+
+  const id = world.spawn(TYPE.RELAY, bestX, bestY);
+  if (id < 0) return -1;
+  const hp = MISSION.RELAY_HP + (world.mission - 1) * MISSION.RELAY_HP_PER_MISSION;
+  world.hp[id] = hp;
+  world.relayMaxHp = hp;
+  world.relayId = id;
+  world.state[id] = ST.IDLE;
+  world.tier[id] = TIER.A;
+  world.gait[id] = 1;
+  world.missionStartTick = world.tick;
+  return id;
+}
+
+// Called from step(). Watches the objective and the two loss conditions.
+export function runUpdate(world, p) {
+  if (world.phase !== PHASE.MISSION) return;
+
+  // corruption hit 100 → you turn, wherever you are. No grace, no walk-back.
+  if (world.turned) {
+    endRun(world, p, RESULT.TURNED);
+    return;
+  }
+  if (world.hp[p] <= 0) {
+    endRun(world, p, RESULT.DOWN);
+    return;
+  }
+
+  const r = world.relayId;
+  if (r < 0) return;
+  if (world.alive[r] && world.hp[r] > 0) return;
+
+  // relay down
+  world.relayId = -1;
+  world.emit(EV.MISSION_DONE, world.px[p], world.py[p], 0, world.mission, p);
+  world.pSalvage[p] += MISSION.SALVAGE_PER_MISSION;
+  const heal = Math.round(world.pMaxHp[p] * MISSION.HEAL_ON_CLEAR);
+  if (world.hp[p] > 0 && world.hp[p] < world.pMaxHp[p]) {
+    world.hp[p] = Math.min(world.pMaxHp[p], world.hp[p] + heal);
+    world.emit(EV.HEAL, world.px[p], world.py[p], 0, heal, p);
+  }
+
+  if (world.mission >= MISSION.BEFORE_FINALE) {
+    endRun(world, p, RESULT.DAWN);
+    return;
+  }
+
+  world.phase = PHASE.OFFER;
+  rollOffer(world, p, stat(world, p, STAT.FORTUNE));
+}
+
+// The player has taken (or skipped) a card; start the next mission.
+export function nextMission(world, p) {
+  world.phase = PHASE.MISSION;
+  world.mission++;
+  world.offerN = 0;
+  spawnRelay(world, p);
+}
+
+export function endRun(world, p, result) {
+  if (world.phase === PHASE.OVER) return;
+  world.phase = PHASE.OVER;
+  world.result = result;
+}
+
+// The relay is a static, tokenless entity that bleeds infection into the district
+// every tick it stands. It does not fight — the hollows around it do that.
+export function relayUpdate(world) {
+  const r = world.relayId;
+  if (r < 0 || !world.alive[r]) return;
+  world.vx[r] = 0;
+  world.vy[r] = 0;
+  // The relay calls for help: it keeps its own patch of the crowd awake, which is
+  // why walking up to one is a fight rather than a chore.
+  if ((world.tick & 15) === 0) wakeAround(world, world.px[r], world.py[r], 14);
+}
+
+// Noise wakes the room. Without SCENT a hollow past AGGRO.RADIUS has not noticed
+// you; a kill, a throw, or a relay's signal pulls a patch of them in.
+export function wakeAround(world, x, y, radius) {
+  const r2 = radius * radius;
+  for (let i = 0; i < world.hi; i++) {
+    if (!world.alive[i] || world.type[i] !== TYPE.HOLLOW || world.awake[i]) continue;
+    const dx = world.px[i] - x;
+    const dy = world.py[i] - y;
+    if (dx * dx + dy * dy <= r2) world.awake[i] = 1;
+  }
+}
+
+export function runElapsedSec(world) {
+  return (world.tick - world.runStartTick) / SIM.TICK_HZ;
+}
+
+// Everything the cover and the instrumentation log need.
+export function runReport(world, p) {
+  /* eslint-disable-next-line no-restricted-syntax -- run-end reporting, never in a tick */
+  return {
+    result: world.result,
+    mission: world.mission,
+    seed: world.seed,
+    corruption: Math.round(world.pCorruption[p]),
+    stigma: world.pStigma[p],
+    kills: world.pKills[p],
+    thrown: world.pThrows[p],
+    bowled: world.pBowled[p],
+    damageDealt: world.pDamageDealt[p],
+    damageTaken: world.pDamageTaken[p],
+    salvage: world.pSalvage[p],
+    durationSec: Math.round(runElapsedSec(world)),
+    offers: world.offersMade,
+    hp: Math.max(0, world.hp[p]),
+    maxHp: world.pMaxHp[p],
+    chassis: world.pChassis[p],
+  };
+}

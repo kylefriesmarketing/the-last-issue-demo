@@ -1,0 +1,183 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>THE LAST ISSUE — M1</title>
+<style>
+  :root {
+    --ink: #f3ead8;
+    --paper: #14171f;
+    --accent: #ffcf5c;
+    --danger: #ff5545;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: var(--paper); color: var(--ink);
+    font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+    -webkit-user-select: none; user-select: none;
+  }
+  #stage { position: fixed; inset: 0; display: block; cursor: crosshair; }
+
+  .panel {
+    position: fixed; pointer-events: none;
+    background: rgba(10,12,18,0.72);
+    border: 1px solid rgba(243,234,216,0.14);
+    padding: 8px 10px; font-size: 11px; line-height: 1.55;
+    border-radius: 3px; white-space: pre;
+  }
+  #hud { left: 12px; top: 12px; min-width: 210px; }
+  #perf { right: 12px; top: 12px; min-width: 200px; }
+  #help { left: 12px; bottom: 12px; opacity: 0.72; }
+  .k { color: var(--accent); }
+  .bad { color: var(--danger); }
+  .dim { opacity: 0.55; }
+
+  #hpbar {
+    position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%);
+    width: 320px; height: 14px; background: rgba(0,0,0,0.6);
+    border: 1px solid rgba(243,234,216,0.25); border-radius: 2px; overflow: hidden;
+  }
+  #hpfill { height: 100%; width: 100%; background: linear-gradient(90deg,#ff5545,#ffcf5c); transition: width .12s linear; }
+
+  /* ---- corruption: always visible. §4.3 — the meter IS the risk economy. ---- */
+  #corr {
+    position: fixed; left: 50%; bottom: 46px; transform: translateX(-50%);
+    width: 320px; height: 9px; background: rgba(0,0,0,0.6);
+    border: 1px solid rgba(243,234,216,0.18); border-radius: 2px;
+  }
+  #corrfill { height: 100%; width: 0%; background: linear-gradient(90deg,#6b3fa0,#c8392b); transition: width .25s ease; }
+  .tick { position: absolute; top: -2px; width: 1px; height: 13px; background: rgba(243,234,216,0.4); }
+  #corrlabel {
+    position: fixed; left: 50%; bottom: 60px; transform: translateX(-50%);
+    width: 340px; font-size: 10px; letter-spacing: 1px; text-align: center;
+    color: #b39ddb; pointer-events: none; text-shadow: 0 1px 3px #000;
+  }
+
+  /* ---- objective ---- */
+  #obj {
+    position: fixed; left: 50%; top: 12px; transform: translateX(-50%);
+    background: rgba(10,12,18,0.78); border: 1px solid rgba(243,234,216,0.16);
+    padding: 7px 16px; font-size: 12px; border-radius: 3px; text-align: center;
+    letter-spacing: 1px; min-width: 260px;
+  }
+  #objbar { margin-top: 6px; height: 5px; background: rgba(0,0,0,0.6); border-radius: 2px; overflow: hidden; }
+  #objfill { height: 100%; width: 100%; background: #ff5545; transition: width .1s linear; }
+
+  /* ---- the offer ---- */
+  #offer, #runend {
+    position: fixed; inset: 0; z-index: 20; display: none;
+    background: rgba(8,9,14,0.90); backdrop-filter: blur(3px);
+    align-items: center; justify-content: center; flex-direction: column;
+  }
+  #offer.on, #runend.on { display: flex; }
+  #offer h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 30px; letter-spacing: 3px;
+    margin: 0 0 4px; color: var(--ink);
+  }
+  #offer .pity { font-size: 11px; opacity: .6; margin-bottom: 22px; letter-spacing: 1px; }
+  #cards { display: flex; gap: 16px; flex-wrap: wrap; justify-content: center; max-width: 1100px; }
+  .card {
+    width: 232px; min-height: 290px; padding: 16px; cursor: pointer;
+    background: #1b1e28; border: 2px solid #3a3f4f; border-radius: 5px;
+    display: flex; flex-direction: column; transition: transform .09s ease, border-color .09s ease;
+  }
+  .card:hover { transform: translateY(-5px); border-color: var(--accent); }
+  .card .slot { font-size: 10px; letter-spacing: 2px; opacity: .55; }
+  .card .name {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 25px; letter-spacing: 1px;
+    margin: 8px 0 4px; line-height: 1.05;
+  }
+  .card .grade { font-size: 10px; letter-spacing: 2px; margin-bottom: 12px; }
+  .card .text { font-size: 12.5px; line-height: 1.6; opacity: .88; flex: 1; font-family: Georgia, serif; }
+  .card .foot { font-size: 11px; margin-top: 12px; padding-top: 10px; border-top: 1px solid #333849; }
+  .card.clean { border-color: #566072; }
+  .card.clean .grade { color: #93a7bf; }
+  .card.warped { border-color: #3f7d4f; }
+  .card.warped .grade { color: #6fcf87; }
+  .card.hollowed { border-color: #7a2f2a; background: #221419; }
+  .card.hollowed .grade { color: #ff5545; }
+  .card.fusion { border-color: var(--accent); box-shadow: 0 0 22px rgba(255,207,92,.22); }
+  .card.fusion .grade { color: var(--accent); }
+  .replace { color: #ff9a6a; }
+  .cost { color: #c58bff; }
+  #skip {
+    margin-top: 26px; background: none; border: 1px solid #444a5c; color: #8d93a5;
+    padding: 9px 22px; font: inherit; font-size: 12px; cursor: pointer; border-radius: 3px;
+    letter-spacing: 1px;
+  }
+  #skip:hover { color: var(--ink); border-color: #6a7186; }
+
+  /* ---- run end ---- */
+  #covershot { max-height: 78vh; box-shadow: 0 18px 60px rgba(0,0,0,.7); }
+  #runend .again {
+    margin-top: 20px; background: var(--accent); border: none; color: #14171f;
+    padding: 12px 34px; font: inherit; font-weight: 700; font-size: 13px;
+    cursor: pointer; border-radius: 3px; letter-spacing: 2px;
+  }
+  #runend .rowbtn { display: flex; gap: 12px; align-items: center; }
+  #runend .ghost { background: none; border: 1px solid #444a5c; color: #8d93a5; }
+
+  #title {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; text-align: center;
+    background: radial-gradient(circle at 50% 45%, #23283a 0%, #0c0e14 70%);
+    z-index: 10; cursor: pointer;
+  }
+  #title h1 {
+    font-family: Impact, "Arial Black", sans-serif; letter-spacing: 2px;
+    font-size: clamp(34px, 7vw, 84px); margin: 0; color: var(--ink);
+    text-shadow: 4px 4px 0 #000, 8px 8px 0 rgba(255,207,92,0.35);
+  }
+  #title p { margin: 14px 0 0; opacity: .8; font-size: 13px; letter-spacing: 1px; }
+  #title .go { margin-top: 34px; color: var(--accent); font-size: 14px; }
+  #title .sub { margin-top: 6px; font-size: 11px; opacity: .45; max-width: 460px; line-height:1.7 }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+
+<div id="hud" class="panel">booting…</div>
+<div id="perf" class="panel">—</div>
+<div id="help" class="panel"><span class="k">WASD</span> move   <span class="k">mouse</span> aim   <span class="k">LMB</span> attack / grab a staggered hollow / throw
+<span class="k">RMB or SHIFT</span> force grab   <span class="k">SPACE</span> shoulder charge
+<span class="k">1</span> 100 hollows  <span class="k">2</span> 500  <span class="k">3</span> 900   <span class="k">P</span> pause   <span class="k">R</span> restart   <span class="k">F</span> debug rings</div>
+
+<div id="obj">OBJECTIVE<div id="objbar"><div id="objfill"></div></div></div>
+<div id="hpbar"><div id="hpfill"></div></div>
+<div id="corrlabel">CORRUPTION 0</div>
+<div id="corr"><div id="corrfill"></div></div>
+
+<div id="offer">
+  <h2>THE PLAGUE OFFERS</h2>
+  <div class="pity" id="pity"></div>
+  <div id="cards"></div>
+  <button id="skip">TAKE NOTHING</button>
+</div>
+
+<div id="runend">
+  <canvas id="covershot"></canvas>
+  <div class="rowbtn">
+    <button class="again" id="again">NEW HERO</button>
+    <button class="again ghost" id="savecover">SAVE COVER</button>
+  </div>
+</div>
+
+<div id="title">
+  <h1>THE LAST ISSUE</h1>
+  <p>BUILD YOUR OWN SUPERHERO. THEN HOLD THE CITY.</p>
+  <div class="go">CLICK TO BEGIN</div>
+  <div class="sub">Early prototype. One district of Cape Fall, one chassis, five hundred
+  hollows, five relays to purge. Every mutation you take puts more of the plague in you —
+  at 100 you turn, and the run ends wherever you're standing.<br><br>
+  <b>WASD</b> move · <b>mouse</b> aim · <b>click</b> attack · <b>hold click</b> grab, then
+  click again to throw · <b>space</b> charge</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "pixi.js": "./lib/pixi.min.mjs" } }
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>

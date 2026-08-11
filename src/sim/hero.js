@@ -1,0 +1,431 @@
+// The player. Chassis-agnostic since M2 — this file knows about kits and stats,
+// not about BRICK.
+//
+// GRAB, and why it works the way it does:
+//
+// §5.4 says grab resolves by "proximity + target state", and the natural target
+// state is STAGGERED. But Nijman's step 2 says lower enemy HP, so a hollow has 12
+// and a jab does 14: every hit kills, nothing is ever staggered, and a
+// stagger-gated grab can literally never fire. Proximity alone is no better — in
+// a crowd of 500 there is ALWAYS a hollow inside grab range, so proximity-first
+// means you can never throw a punch.
+//
+// What ships, and it is still one button:
+//   TAP attack        → punch, fired on press, zero added latency
+//   HOLD attack 150ms → grab, fired the moment the threshold passes
+//   RMB / Shift       → grab, explicitly
+// The original rule is kept and takes priority: a staggered target in range is
+// grabbed by the attack button. That path is dead against one-shot fodder and
+// wakes up with the first enemy that survives a jab.
+//
+// ⚑ Holding does not root you (Streets of Rage 4). A grab that locks you in place
+// is a punishment; a grab you can walk with is a weapon.
+
+import {
+  BRICK, INPUT, KNOCKBACK, SIM, WORLD, STAT, FLAG,
+  TYPE, ST, EV, f60ToTicks, msToTicks, secToTicks,
+} from './tuning.js';
+import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
+import { INP, PA } from './world.js';
+import { damage, hitStop, launchThrow, shockwave } from './combat.js';
+import { stealTokens } from './tokens.js';
+import { stat, hasFlag } from './stats.js';
+import { kitOf } from './chassis.js';
+
+const BUF_ATTACK = msToTicks(INPUT.BUFFER_MS.attack);
+const BUF_GRAB = msToTicks(INPUT.BUFFER_MS.grab);
+const COMBO_WINDOW = msToTicks(INPUT.COMBO_WINDOW_MS);
+const GRAB_CONE = degToBrad(INPUT.SOFT_LOCK.GRAB_CONE_DEG);
+const LOCK_CONE = degToBrad(INPUT.SOFT_LOCK.CONE_DEG);
+const LOCK_CONE_NEUTRAL = degToBrad(INPUT.SOFT_LOCK.CONE_NEUTRAL_DEG);
+const TURN_RATE = 5200;
+
+// Attack-speed stat shortens every phase of a swing, floored at one tick so a
+// stacked build cannot make a swing take zero time and skip its own active frames.
+function phase(f60, speedMul) {
+  const t = f60ToTicks(f60 / speedMul);
+  return t < 1 ? 1 : t;
+}
+
+export function heroUpdate(world, p) {
+  const id = p;
+  if (!world.alive[id]) return;
+  if (world.pAction[p] === PA.DEAD) { world.vx[id] = 0; world.vy[id] = 0; return; }
+
+  const K = kitOf(world, p);
+  const o = p * INP.STRIDE;
+  const inp = world.input;
+  let mx = inp[o + INP.MOVE_X];
+  let my = inp[o + INP.MOVE_Y];
+  const ax = inp[o + INP.AIM_X];
+  const ay = inp[o + INP.AIM_Y];
+
+  // ---- buffers: last input wins, never a queue ----
+  if (inp[o + INP.ATTACK] > 0) { world.pBufAttack[p] = BUF_ATTACK; inp[o + INP.ATTACK] = 0; }
+  else if (world.pBufAttack[p] > 0) world.pBufAttack[p]--;
+  if (inp[o + INP.GRAB] > 0) { world.pBufGrab[p] = BUF_GRAB; inp[o + INP.GRAB] = 0; }
+  else if (world.pBufGrab[p] > 0) world.pBufGrab[p]--;
+  if (inp[o + INP.CHARGE] > 0) { world.pBufCharge[p] = BUF_ATTACK; inp[o + INP.CHARGE] = 0; }
+  else if (world.pBufCharge[p] > 0) world.pBufCharge[p]--;
+
+  if (world.pIframe[p] > 0) world.pIframe[p]--;
+  if (world.pChargeCd[p] > 0) {
+    world.pChargeCd[p]--;
+    if (world.pChargeCd[p] === 0 && world.pAbilityCharges[p] < K.ability.charges) {
+      world.pAbilityCharges[p]++;
+      if (world.pAbilityCharges[p] < K.ability.charges) {
+        world.pChargeCd[p] = abilityCd(world, p, K);
+      }
+    }
+  }
+  if (world.pComboT[p] > 0) world.pComboT[p]--; else world.pCombo[p] = 0;
+
+  if (world.freezeTicks[id] > 0) { world.freezeTicks[id]--; world.vx[id] = 0; world.vy[id] = 0; return; }
+
+  let want = world.facing[id];
+  if (ax !== 0 || ay !== 0) want = atan2Brad(ay, ax);
+  else if (mx !== 0 || my !== 0) want = atan2Brad(my, mx);
+
+  const act = world.pAction[p];
+  const carrying = world.pHeld[p] >= 0;
+
+  if (act !== PA.FREE) { advanceAction(world, p, id, want, K); return; }
+
+  world.facing[id] = turn(world.facing[id], want);
+
+  if (world.pBufCharge[p] > 0 && !carrying && world.pAbilityCharges[p] > 0) {
+    world.pBufCharge[p] = 0;
+    world.pAbilityCharges[p]--;
+    if (world.pChargeCd[p] === 0) world.pChargeCd[p] = abilityCd(world, p, K);
+    world.pAction[p] = PA.CHARGE;
+    world.pActionT[p] = secToTicks(K.ability.time);
+    if (K.ability.iframes) world.pIframe[p] = secToTicks(K.ability.time) + 2;
+    world.emit(EV.CHARGE, world.px[id], world.py[id], world.facing[id], K.ability.kind, id);
+    return;
+  }
+
+  if (world.pBufAttack[p] > 0 || world.pBufGrab[p] > 0) {
+    const explicitGrab = world.pBufGrab[p] > 0;
+    world.pBufAttack[p] = 0;
+    world.pBufGrab[p] = 0;
+
+    if (carrying) {
+      world.pAction[p] = PA.THROW_WINDUP;
+      world.pActionT[p] = f60ToTicks(BRICK.THROW_WINDUP_F60);
+      return;
+    }
+    if (K.grab) {
+      const g = pickGrabTarget(world, id, mx, my);
+      if (g >= 0 && (explicitGrab || world.hitstun[g] > 0 || world.state[g] === ST.HITSTUN)) {
+        world.pAction[p] = PA.GRAB_WINDUP;
+        world.pActionT[p] = f60ToTicks(BRICK.GRAB_WINDUP_F60);
+        world.pHitId[p] = g;
+        world.facing[id] = turn(world.facing[id],
+          atan2Brad(world.py[g] - world.py[id], world.px[g] - world.px[id]));
+        return;
+      }
+    }
+    if (!explicitGrab || !K.grab) {
+      const t = pickSoftLock(world, id, mx, my);
+      if (t >= 0) {
+        world.facing[id] = turn(world.facing[id],
+          atan2Brad(world.py[t] - world.py[id], world.px[t] - world.px[id]));
+      }
+      world.pAction[p] = PA.WINDUP;
+      world.pActionT[p] = phase(K.combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+      return;
+    }
+  }
+
+  const l = Math.sqrt(mx * mx + my * my);
+  if (l > 1) { mx /= l; my /= l; }
+  const speed = moveSpeed(world, p, K) * (carrying ? K.carrySpeedMul : 1);
+  world.vx[id] = mx * speed;
+  world.vy[id] = my * speed;
+  if (carrying) carryTo(world, p, id);
+}
+
+function moveSpeed(world, p, K) {
+  return K.speed * stat(world, p, STAT.MOVE_SPEED_MUL);
+}
+
+function abilityCd(world, p, K) {
+  const t = secToTicks(K.ability.cd * stat(world, p, STAT.ABILITY_CD_MUL));
+  return t < 1 ? 1 : t;
+}
+
+function advanceAction(world, p, id, want, K) {
+  const act = world.pAction[p];
+  const step = K.combo[world.pCombo[p]];
+
+  if (act === PA.CHARGE) {
+    if (K.ability.steer) world.facing[id] = turn(world.facing[id], want, K.ability.steer);
+    const f = world.facing[id];
+    const sp = K.ability.speed * stat(world, p, STAT.MOVE_SPEED_MUL);
+    world.vx[id] = cos(f) * sp;
+    world.vy[id] = sin(f) * sp;
+    if (K.ability.damage > 0) chargeHits(world, p, id, K);
+    if (hasFlag(world, p, FLAG.ABILITY_TRAIL)) world.trailT[p] = 6;
+    if (--world.pActionT[p] === 0) { world.pAction[p] = PA.FREE; world.vx[id] = 0; world.vy[id] = 0; }
+    return;
+  }
+
+  const o = p * INP.STRIDE;
+  const drift = (act === PA.RECOVER || act === PA.THROW_RECOVER) ? 0.55 : 0.22;
+  const sp = moveSpeed(world, p, K) * drift;
+  world.vx[id] = world.input[o + INP.MOVE_X] * sp;
+  world.vy[id] = world.input[o + INP.MOVE_Y] * sp;
+
+  if (act === PA.WINDUP) {
+    world.facing[id] = turn(world.facing[id], want, 2600);
+    if (--world.pActionT[p] > 0) return;
+    world.pAction[p] = PA.ACTIVE;
+    world.pActionT[p] = phase(step.activeF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+    swing(world, p, id, step, K);
+    return;
+  }
+  if (act === PA.ACTIVE) {
+    if (--world.pActionT[p] > 0) return;
+    world.pAction[p] = PA.RECOVER;
+    world.pActionT[p] = phase(step.recoverF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+    return;
+  }
+  if (act === PA.RECOVER) {
+    if (world.pBufGrab[p] > 0 && K.grab) {
+      const g = pickGrabTarget(world, id, world.input[o + INP.MOVE_X], world.input[o + INP.MOVE_Y]);
+      if (g >= 0) {
+        world.pBufGrab[p] = 0;
+        world.pAction[p] = PA.GRAB_WINDUP;
+        world.pActionT[p] = f60ToTicks(BRICK.GRAB_WINDUP_F60);
+        world.pHitId[p] = g;
+        return;
+      }
+    }
+    if (world.pBufAttack[p] > 0 && world.pCombo[p] < K.combo.length - 1) {
+      world.pBufAttack[p] = 0;
+      world.pCombo[p]++;
+      world.pComboT[p] = COMBO_WINDOW;
+      world.pAction[p] = PA.WINDUP;
+      world.pActionT[p] = phase(K.combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+      return;
+    }
+    if (--world.pActionT[p] > 0) return;
+    world.pAction[p] = PA.FREE;
+    world.pCombo[p] = (world.pCombo[p] + 1) % K.combo.length;
+    world.pComboT[p] = COMBO_WINDOW;
+    return;
+  }
+  if (act === PA.GRAB_WINDUP) {
+    if (--world.pActionT[p] > 0) return;
+    const g = world.pHitId[p];
+    const reach = (INPUT.SOFT_LOCK.GRAB_RANGE_BW + 0.4) * SIM.BW * stat(world, p, STAT.GRAB_RANGE_MUL);
+    if (g >= 0 && world.alive[g] && dist2(world, id, g) <= reach * reach) {
+      world.pHeld[p] = g;
+      world.holder[g] = p;
+      world.state[g] = ST.GRABBED;
+      world.hitstun[g] = 0;
+      stealTokens(world, g);
+      hitStop(world, 'grabConnect', id, g, 1);
+      world.emit(EV.GRAB, world.px[g], world.py[g], world.facing[id], 1, g);
+    }
+    world.pAction[p] = PA.FREE;
+    return;
+  }
+  if (act === PA.THROW_WINDUP) {
+    world.facing[id] = turn(world.facing[id], want);
+    if (--world.pActionT[p] > 0) return;
+    const g = world.pHeld[p];
+    world.pHeld[p] = -1;
+    world.pAction[p] = PA.THROW_RECOVER;
+    world.pActionT[p] = f60ToTicks(BRICK.THROW_RECOVER_F60);
+    if (g >= 0 && world.alive[g]) {
+      launchThrow(world, g, world.facing[id],
+        KNOCKBACK.throw.base * stat(world, p, STAT.THROW_SPEED_MUL), p);
+      hitStop(world, 'throwImpact', id, g, 1);
+      world.pThrows[p]++;
+    }
+    return;
+  }
+  if (act === PA.THROW_RECOVER) {
+    if (--world.pActionT[p] > 0) return;
+    world.pAction[p] = PA.FREE;
+  }
+}
+
+function swing(world, p, id, step, K) {
+  const reachMul = stat(world, p, STAT.REACH_MUL);
+  const reach = K.reach * step.reachMul * reachMul * SIM.BW + WORLD.AGENT_R;
+  const half = degToBrad(K.arc * step.arcMul * stat(world, p, STAT.ARC_MUL) * 0.5);
+  const face = world.facing[id];
+  const r2 = reach * reach;
+  const last = K.combo.length - 1;
+  const finisher = world.pCombo[p] === last;
+
+  let dmg = step.dmg * stat(world, p, STAT.DAMAGE_MUL);
+  // ⚑ CHASSIS.bolt.speedDamage — you hit for as much as you are moving.
+  if (hasFlag(world, p, FLAG.SPEED_DAMAGE)) {
+    const sp = Math.sqrt(world.vx[id] * world.vx[id] + world.vy[id] * world.vy[id]);
+    dmg *= 1 + Math.min(1.0, sp / K.speed) * 0.6;
+  }
+  dmg = Math.round(dmg);
+
+  let kb = step.kb;
+  if (finisher && hasFlag(world, p, FLAG.LAUNCH_ON_FINISH)) kb = 'launcher';
+
+  world.emit(EV.SWING, world.px[id], world.py[id], face, dmg, id);
+
+  const N = world.hashW;
+  const span = Math.ceil(reach / WORLD.HASH_CELL) + 1;
+  const c = world.agentCell[id];
+  if (c < 0) return;
+  const cx = c % N;
+  const cy = (c / N) | 0;
+  let hits = 0;
+
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      const s = world.cellStart[nc];
+      const e = world.cellStart[nc + 1];
+      for (let k = s; k < e; k++) {
+        const j = world.cellItems[k];
+        if (j === id || !world.alive[j]) continue;
+        const ty = world.type[j];
+        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (world.state[j] === ST.GRABBED) continue;
+        const dx = world.px[j] - world.px[id];
+        const dy = world.py[j] - world.py[id];
+        if (dx * dx + dy * dy > r2) continue;
+        const ang = atan2Brad(dy, dx);
+        const off = bradDelta(ang, face);
+        if ((off < 0 ? -off : off) > half) continue;
+        const dead = damage(world, j, dmg, world.px[id], world.py[id], kb, step.hitstop, finisher, p);
+        world.pDamageDealt[p] += dmg;
+        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+        else if (!dead) hitStop(world, 'crowdChip', id, j, 1);
+        hits++;
+      }
+    }
+  }
+  if (finisher && hasFlag(world, p, FLAG.SHOCKWAVE)) {
+    shockwave(world, world.px[id], world.py[id], 4.2 * SIM.BW, dmg * 0.6, p);
+  }
+  if (hits === 0) world.emit(EV.HIT, world.px[id], world.py[id], face, 0, -1);
+}
+
+function chargeHits(world, p, id, K) {
+  const reach = 1.5 * SIM.BW;
+  const r2 = reach * reach;
+  const dmg = Math.round(K.ability.damage * stat(world, p, STAT.ABILITY_DAMAGE_MUL));
+  const N = world.hashW;
+  const c = world.agentCell[id];
+  if (c < 0) return;
+  const cx = c % N;
+  const cy = (c / N) | 0;
+  for (let oy = -2; oy <= 2; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -2; ox <= 2; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (!world.alive[j]) continue;
+        const ty = world.type[j];
+        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (world.state[j] === ST.GRABBED || world.hitT[j] > 3) continue;
+        const dx = world.px[j] - world.px[id];
+        const dy = world.py[j] - world.py[id];
+        if (dx * dx + dy * dy > r2) continue;
+        const dead = damage(world, j, dmg, world.px[id], world.py[id], 'heavy', 'heavy', false, p);
+        world.pDamageDealt[p] += dmg;
+        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+      }
+    }
+  }
+}
+
+function carryTo(world, p, id) {
+  const g = world.pHeld[p];
+  if (g < 0) return;
+  if (!world.alive[g]) { world.pHeld[p] = -1; return; }
+  const f = world.facing[id];
+  world.px[g] = world.px[id] + cos(f) * SIM.BW * 1.05;
+  world.py[g] = world.py[id] + sin(f) * SIM.BW * 1.05;
+  world.vx[g] = 0;
+  world.vy[g] = 0;
+  world.facing[g] = f;
+}
+
+function pickSoftLock(world, id, mx, my) {
+  const neutral = (mx === 0 && my === 0);
+  const stickAng = neutral ? world.facing[id] : atan2Brad(my, mx);
+  const cone = neutral ? LOCK_CONE_NEUTRAL : LOCK_CONE;
+  return pick(world, id, stickAng, cone, INPUT.SOFT_LOCK.RANGE_BW * SIM.BW, -1);
+}
+
+function pickGrabTarget(world, id, mx, my) {
+  const neutral = (mx === 0 && my === 0);
+  const ang = neutral ? world.facing[id] : atan2Brad(my, mx);
+  const range = INPUT.SOFT_LOCK.GRAB_RANGE_BW * SIM.BW * stat(world, id, STAT.GRAB_RANGE_MUL);
+  return pick(world, id, ang, GRAB_CONE, range, 1);
+}
+
+function pick(world, id, ang, cone, maxRange, staggerBonus) {
+  const N = world.hashW;
+  const c = world.agentCell[id];
+  if (c < 0) return -1;
+  const span = Math.ceil(maxRange / WORLD.HASH_CELL) + 1;
+  const cx = c % N;
+  const cy = (c / N) | 0;
+  let best = -1;
+  let bestScore = -1e9;
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (world.state[j] === ST.GRABBED || world.state[j] === ST.THROWN) continue;
+        const dx = world.px[j] - world.px[id];
+        const dy = world.py[j] - world.py[id];
+        const d = Math.sqrt(dx * dx + dy * dy);
+        if (d > maxRange) continue;
+        const a = atan2Brad(dy, dx);
+        const off = bradDelta(a, ang);
+        const aoff = off < 0 ? -off : off;
+        if (aoff > cone) continue;
+        const angFrac = 1 - aoff / cone;
+        if (d > maxRange * (0.55 + 0.45 * angFrac)) continue;
+        let s = INPUT.SOFT_LOCK.W_STICK * angFrac +
+                INPUT.SOFT_LOCK.W_DIST * (1 - d / maxRange);
+        if (staggerBonus > 0 && world.hitstun[j] > 0) s += 0.6;
+        if (s > bestScore) { bestScore = s; best = j; }
+      }
+    }
+  }
+  return best;
+}
+
+function dist2(world, a, b) {
+  const dx = world.px[a] - world.px[b];
+  const dy = world.py[a] - world.py[b];
+  return dx * dx + dy * dy;
+}
+
+function turn(from, to, rate) {
+  const r = rate || TURN_RATE;
+  const d = bradDelta(to, from);
+  if (d > r) return (from + r) & 0xffff;
+  if (d < -r) return (from - r) & 0xffff;
+  return to & 0xffff;
+}
