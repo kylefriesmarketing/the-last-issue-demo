@@ -4,7 +4,7 @@
 // runSim() possible, and runSim() is what makes a 500-run balance battery a for
 // loop instead of a week.
 
-import { ST, TIER, SIM } from './tuning.js';
+import { ST, TIER, SIM, ORIGIN_ORDER, SIGNATURE_ORDER } from './tuning.js';
 import { World, INP, PA, MAX_PLAYERS } from './world.js';
 import { buildArena, arenaStart } from './arena.js';
 import { flowInit } from './flow.js';
@@ -13,6 +13,7 @@ import { statsInit, recomputeStats, CHASSIS_ORDER } from './stats.js';
 import { mutationsInit } from './mutations.js';
 import { runInit, spawnRelay } from './run.js';
 import { kitOf } from './chassis.js';
+import { applyOriginStart } from './origins.js';
 
 export function createGame(opts) {
   const seed = (opts && opts.seed !== undefined) ? opts.seed : 1;
@@ -35,6 +36,10 @@ export function createGame(opts) {
     const chassisName = (opts && opts.chassis) || 'brick';
     const ci = CHASSIS_ORDER.indexOf(chassisName);
     world.pChassis[p] = ci < 0 ? 0 : ci;
+    const oi = ORIGIN_ORDER.indexOf((opts && opts.origin) || 'bloomborn');
+    world.pOrigin[p] = oi < 0 ? 0 : oi;
+    const si = SIGNATURE_ORDER.indexOf((opts && opts.signature) || 'arc');
+    world.pSig[p] = si < 0 ? 0 : si;
     const id = world.spawnPlayer(p, s + p * SIM.BW * 2, s);
     recomputeStats(world, p);
     world.hp[id] = world.pMaxHp[p];
@@ -45,6 +50,9 @@ export function createGame(opts) {
     world.pAction[p] = PA.FREE;
     world.pHeld[p] = -1;
     world.pAbilityCharges[p] = kitOf(world, p).ability.charges;
+    applyOriginStart(world, p);
+    recomputeStats(world, p);
+    world.hp[id] = world.pMaxHp[p];
   }
   if (!(opts && opts.noRelay)) spawnRelay(world, 0);
   return world;

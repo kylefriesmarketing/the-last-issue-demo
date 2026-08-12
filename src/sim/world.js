@@ -9,7 +9,7 @@
 // today and is most of what "architect for co-op" means: the flow-field set, the
 // input block and the per-player action state are already arrays.
 
-import { SIM, WORLD, TYPE, TIER, ST, EV_CAP, EV_STRIDE } from './tuning.js';
+import { SIM, WORLD, TYPE, TIER, ST, EV_CAP, EV_STRIDE, HZ } from './tuning.js';
 import { rngCreate } from './rng.js';
 
 export const MAX_AGENTS = SIM.MAX_AGENTS;
@@ -21,8 +21,10 @@ export const INP = {
   AIM_X: 2, AIM_Y: 3,       // aim direction (mouse/right stick); zero = use move
   ATTACK: 4,                // edge-triggered: set to 1 on press, sim consumes it
   GRAB: 5,
-  CHARGE: 6,
-  STRIDE: 7,
+  CHARGE: 6,                // traversal ability
+  ATTACK_HELD: 7,           // level-triggered — BEAM fires while it is down
+  SIGNATURE: 8,             // the one big button
+  STRIDE: 9,
 };
 
 // Player action states (distinct from entity ST, which the crowd shares).
@@ -30,6 +32,10 @@ export const PA = {
   FREE: 0, WINDUP: 1, ACTIVE: 2, RECOVER: 3,
   GRAB_WINDUP: 4, CARRY: 5, THROW_WINDUP: 6, THROW_RECOVER: 7,
   CHARGE: 8, HURT: 9, DEAD: 10,
+  // M3 chassis
+  BEAM: 11,        // held, rooted while firing
+  LEAP: 12,        // airborne, over the crowd
+  SIG: 13,         // signature cast
 };
 
 export class World {
@@ -66,6 +72,9 @@ export class World {
     this.gen = new Uint16Array(MAX_AGENTS);         // generation, for stale-handle detection
     this.hitT = new Uint8Array(MAX_AGENTS);         // ticks since last hit — view reads for flash
     this.awake = new Uint8Array(MAX_AGENTS);        // has noticed you (see AGGRO / Stigma SCENT)
+    this.bound = new Uint8Array(MAX_AGENTS);        // ticks held in place — CRYO / BRAMBLE
+    this.boundKind = new Uint8Array(MAX_AGENTS);    // 1 frozen (shatters), 2 rooted
+    this.arcMark = new Int32Array(MAX_AGENTS);      // tick this agent was last chained to
 
     // Previous tick's transform, for the renderer to interpolate against. The sim
     // never reads these; they exist so 30Hz looks like 60.
@@ -102,7 +111,29 @@ export class World {
     this.pBowled = new Int32Array(MAX_PLAYERS);     // victims hit by thrown bodies
     this.pAbilityCharges = new Uint8Array(MAX_PLAYERS);
     this.trailT = new Uint8Array(MAX_PLAYERS);      // ticks of burning trail left behind
+    this.pSig = new Uint8Array(MAX_PLAYERS);        // index into SIGNATURE_ORDER
+    this.pSigCd = new Uint16Array(MAX_PLAYERS);
+    this.pSigT = new Uint16Array(MAX_PLAYERS);      // ticks left in an active cast
+    this.pSigX = new Float32Array(MAX_PLAYERS);     // where it was aimed
+    this.pSigY = new Float32Array(MAX_PLAYERS);
+    this.pOrigin = new Uint8Array(MAX_PLAYERS);     // index into ORIGIN_ORDER
+    this.pKinetic = new Float32Array(MAX_PLAYERS);  // stored damage, for KINETIC later
+    this.pAirborne = new Uint8Array(MAX_PLAYERS);   // LEAP / HOVER: over the crowd, untouchable
+    this.pLeapX = new Float32Array(MAX_PLAYERS);    // where the leap started, for slam scaling
+    this.pLeapY = new Float32Array(MAX_PLAYERS);
+    this.pBeamT = new Uint16Array(MAX_PLAYERS);     // ticks the beam has been held
+    this.pAttr = new Uint8Array(MAX_PLAYERS * 5);   // attribute ranks, see attributes.js
+    this.pTrait = new Int16Array(MAX_PLAYERS * 2);  // chosen traits, -1 empty
+    this.pIronWill = new Uint8Array(MAX_PLAYERS);
+    this.pOpportunist = new Float32Array(MAX_PLAYERS);
+    this.pAdrenal = new Uint8Array(MAX_PLAYERS);
+    this.pPack = new Float32Array(MAX_PLAYERS);
+    this.pKineticSink = new Uint8Array(MAX_PLAYERS);
+    this.relicAccum = 0;
+    this.pBarriers = new Int32Array(MAX_PLAYERS * 4);  // WARDEN: entity ids, -1 empty
     for (let i = 0; i < MAX_PLAYERS; i++) this.pHeld[i] = -1;
+    this.pBarriers.fill(-1);
+    this.pTrait.fill(-1);
     for (let i = 0; i < MAX_AGENTS; i++) { this.holder[i] = -1; this.thrownBy[i] = -1; }
 
     // ---------- arena ----------
@@ -142,6 +173,16 @@ export class World {
     this.liveHashed = 0;
     this.hashOverfull = 0;
     this.sepPairs = 0;
+
+    // ---------- ground hazards (PYRE fire, GRAVITY wells) ----------
+    this.hzKind = new Uint8Array(HZ.CAP);
+    this.hzX = new Float32Array(HZ.CAP);
+    this.hzY = new Float32Array(HZ.CAP);
+    this.hzR = new Float32Array(HZ.CAP);
+    this.hzTtl = new Uint16Array(HZ.CAP);
+    this.hzDps = new Float32Array(HZ.CAP);
+    this.hzOwner = new Int8Array(HZ.CAP);
+    this.hzAge = new Uint16Array(HZ.CAP);
 
     // ---------- token pools ----------
     this.gridCap = 16;
@@ -222,6 +263,8 @@ export class World {
     this.throwHits[id] = 0;
     this.hitT[id] = 0;
     this.awake[id] = 0;
+    this.bound[id] = 0;
+    this.boundKind[id] = 0;
     if (id >= this.hi) this.hi = id + 1;
     if (type !== TYPE.PLAYER) this.count++;
     return id;

@@ -10,10 +10,11 @@
 // but it draws from `simRng`, because which cards you were offered is part of the
 // run and has to replay identically.
 
-import { CARDS as CARD_TUNING, CORRUPTION, EV } from './tuning.js';
+import { CARDS as CARD_TUNING, CORRUPTION, EV, STAT } from './tuning.js';
 import { ALL, CARDS, FUSIONS, FUSION_START, GRADE, indexOf } from './cards.js';
 import { rngNext, rngInt } from './rng.js';
-import { recomputeStats } from './stats.js';
+import { recomputeStats, stat } from './stats.js';
+import { originOf, offerCount, corruptionScale, stigmaImmunity, mutates } from './origins.js';
 
 export const OFFER_MAX = 4;
 
@@ -78,9 +79,12 @@ function gradeRoll(world) {
 
 // Build one offer into world.offerIds. Returns the count.
 export function rollOffer(world, p, fortune) {
-  const n = CARD_TUNING.PER_OFFER +
-    (rngNext(world.simRng) < CARD_TUNING.fourthCardChance(fortune) ? 1 : 0);
   world.offerN = 0;
+  // ⚑ RIG does not mutate. No offer, ever — it trades the whole economy for a
+  // higher floor (§3.4), and that has to be visible as an ABSENCE.
+  if (!mutates(world, p)) return 0;
+  const n = offerCount(world, p, CARD_TUNING.PER_OFFER) +
+    (rngNext(world.simRng) < CARD_TUNING.fourthCardChance(fortune) ? 1 : 0);
 
   // Fusions jump the queue: if one is unlocked, it is always the standout choice
   // on the offer, because that is the moment the build becomes a thing you tell
@@ -93,9 +97,24 @@ export function rollOffer(world, p, fortune) {
     }
   }
 
+  // ⚑ LAB-MADE: one guaranteed CLEAN card an offer. A quiet, enormous wrinkle —
+  // it means you can always decline corruption and still improve.
+  const org = originOf(world, p);
+  if (org.guaranteedClean && world.offerN < n) {
+    const pick = pickOfGrade(world, p, GRADE.CLEAN);
+    if (pick >= 0) {
+      world.offerCost[world.offerN] = 0;
+      world.offerIds[world.offerN++] = pick;
+      world.cardOffered[pick]++;
+    }
+  }
+
   let guard = 0;
   while (world.offerN < n && guard++ < 400) {
-    const grade = gradeRoll(world);
+    let grade = gradeRoll(world);
+    // ⚑ GRAFT: mutations arrive one tier higher than they should. You do not get
+    // to be careful; you get to be stronger.
+    if (org.tierBonus && grade < GRADE.HOLLOWED) grade += org.tierBonus;
     const pick = pickOfGrade(world, p, grade);
     if (pick < 0) continue;
     let dup = false;
@@ -178,6 +197,11 @@ export function takeCard(world, p, cardIndex, offerSlot) {
 
 export function addCorruption(world, p, amount) {
   if (amount === 0) return;
+  // origin and trait scaling apply to GAINS only — shedding corruption is never
+  // penalised, because being a hero is supposed to be the cure (§4.3).
+  if (amount > 0) {
+    amount *= corruptionScale(world, p) * stat(world, p, STAT.CORRUPTION_MUL);
+  }
   const before = world.pCorruption[p];
   let v = before + amount;
   if (v < 0) v = 0;
@@ -191,6 +215,10 @@ export function addCorruption(world, p, amount) {
   for (let i = 0; i < CORRUPTION.STIGMA_AT.length; i++) {
     if (v >= CORRUPTION.STIGMA_AT[i]) tier = i + 1;
   }
+  // ⚑ SURVIVOR is immune to the first two Stigmas, and the IRON WILL trait to the
+  // first. An immunity skips the tier outright rather than delaying it.
+  const immune = stigmaImmunity(world, p) + (world.pIronWill[p] ? 1 : 0);
+  if (tier <= immune) tier = 0;
   if (tier > world.pStigma[p]) {
     world.pStigma[p] = tier;
     recomputeStats(world, p);

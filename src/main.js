@@ -24,7 +24,15 @@ import { ALL, GRADE_NAME, SLOT_NAME, FUSION_START } from './sim/cards.js';
 import { stat } from './sim/stats.js';
 import { STAT, MISSION } from './sim/tuning.js';
 import { drawCover } from './meta/cover.js';
-import { heroNameFor } from './meta/namegen.js';
+import { heroNameFor, earnedEpithet } from './meta/namegen.js';
+import { CreatorUI } from './meta/creatorui.js';
+import { applyHero } from './meta/creator.js';
+import { recomputeStats } from './sim/stats.js';
+import { applyOriginStart } from './sim/origins.js';
+import { PALETTES } from './meta/creator.js';
+import { KITS } from './sim/chassis.js';
+import { SIGNATURE, SIGNATURE_ORDER } from './sim/tuning.js';
+import { sigCooldownTicks } from './sim/signatures.js';
 import { logRun, pickWinRates } from './meta/instrument.js';
 
 const canvas = document.getElementById('stage');
@@ -32,6 +40,7 @@ const hudEl = document.getElementById('hud');
 const perfEl = document.getElementById('perf');
 const titleEl = document.getElementById('title');
 const hpEl = document.getElementById('hpfill');
+const kitEl = document.getElementById('kit');
 
 const renderer = new Renderer();
 const cam = new Camera();
@@ -44,13 +53,15 @@ let paused = false;
 
 const keys = Object.create(null);
 let mouseX = 0, mouseY = 0;
-const press = { attack: 0, grab: 0, charge: 0 };
+const press = { attack: 0, grab: 0, charge: 0, signature: 0 };
+const INP_STRIDE = 9;
 
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
   keys[e.code] = 1;
   if (e.code === 'ShiftLeft' || e.code === 'ShiftRight') press.grab = 1;
   if (e.code === 'Space') { press.charge = 1; e.preventDefault(); }
+  if (e.code === 'KeyE' || e.code === 'KeyQ') press.signature = 1;
   if (e.code === 'KeyP') paused = !paused;
   if (e.code === 'KeyR') restart();
   if (e.code === 'KeyF') { debugRings = !debugRings; renderer.rings.visible = debugRings; }
@@ -71,7 +82,7 @@ let grabFiredThisHold = false;
 addEventListener('mousemove', (e) => { mouseX = e.clientX; mouseY = e.clientY; });
 addEventListener('mousedown', (e) => {
   if (e.button === 0) { press.attack = 1; attackDownAt = performance.now(); grabFiredThisHold = false; }
-  if (e.button === 2) press.grab = 1;
+  if (e.button === 2) press.signature = 1;
 });
 addEventListener('mouseup', (e) => { if (e.button === 0) attackDownAt = -1; });
 addEventListener('contextmenu', (e) => e.preventDefault());
@@ -113,7 +124,10 @@ function readInput() {
   }
 
   setInput(world, 0, mx, my, ax, ay, press.attack, press.grab, press.charge);
-  press.attack = 0; press.grab = 0; press.charge = 0;
+  const o = INP_STRIDE * 0;
+  world.input[o + 7] = (attackDownAt > 0 || keys.KeyE) ? 1 : 0;   // ATTACK_HELD — BEAM
+  if (press.signature) world.input[o + 8] = 1;                    // SIGNATURE
+  press.attack = 0; press.grab = 0; press.charge = 0; press.signature = 0;
   return { ax, ay };
 }
 
@@ -125,8 +139,19 @@ function setPopulation(n) {
   if (world.count < n) seedCrowd(world, n - world.count, world.px[0], world.py[0], 14, 34);
 }
 
+let currentHero = null;
+
 function newWorld() {
-  const w = createGame({ seed: (Math.random() * 1e9) | 0, difficulty: 'normal' });
+  const w = createGame({
+    seed: (Math.random() * 1e9) | 0,
+    difficulty: 'normal',
+    chassis: currentHero ? KITS[currentHero.chassis].key : 'brick',
+  });
+  if (currentHero) {
+    applyHero(w, 0, currentHero, recomputeStats, applyOriginStart);
+    renderer.setHeroLook(currentHero.look, PALETTES[currentHero.look.palette],
+      KITS[currentHero.chassis].silhouette);
+  }
   const s = arenaStart();
   // a starting crowd, so the first thing you see is a horde rather than an
   // empty plaza filling up over twenty seconds
@@ -324,16 +349,17 @@ document.getElementById('skip').addEventListener('click', () => choose(-1, -1));
 function showRunEnd() {
   const report = runReport(world, 0);
   const build = buildSummary(world, 0);
-  const name = heroNameFor(world.seed);
+  const name = currentHero ? currentHero.name : heroNameFor(world.seed);
+  const epithet = earnedEpithet(report);
   const runs = logRun(world, 0, report, build);
-  const c = drawCover(report, build, name, runs);
+  const c = drawCover(report, build, epithet ? `${name}, ${epithet}` : name, runs);
   coverEl.width = c.width;
   coverEl.height = c.height;
   coverEl.getContext('2d').drawImage(c, 0, 0);
   runendEl.classList.add('on');
 }
 
-document.getElementById('again').addEventListener('click', () => { hideOverlays(); restart(); });
+document.getElementById('again').addEventListener('click', () => { hideOverlays(); openCreator(); });
 document.getElementById('savecover').addEventListener('click', () => {
   const a = document.createElement('a');
   a.download = `the-last-issue-${world.seed}.png`;
@@ -360,6 +386,18 @@ function updateHud() {
   const stigmaName = ['', 'SCENT', 'HUNGER', 'CHORUS'][world.pStigma[0]];
   corrLabel.textContent = `CORRUPTION ${Math.round(corr)}` +
     (stigmaName ? `  ·  ${stigmaName}` : '');
+
+  // the two buttons that matter, and whether they are ready
+  const K = KITS[world.pChassis[0]];
+  const sig = SIGNATURE[SIGNATURE_ORDER[world.pSig[0]]];
+  const sigPct = world.pSigCd[0] === 0 ? 100
+    : Math.round(100 * (1 - world.pSigCd[0] / Math.max(1, sigCooldownTicks(world, 0))));
+  const charges = world.pAbilityCharges[0];
+  kitEl.innerHTML =
+    `<span class="k">SPACE</span> ${K.ability.name} ` +
+    `<span class="${charges > 0 ? 'k' : 'dim'}">${'●'.repeat(charges)}${'○'.repeat(K.ability.charges - charges)}</span>` +
+    `   <span class="k">E</span> ${sig.name} ` +
+    (world.pSigCd[0] === 0 ? '<span class="k">READY</span>' : `<span class="dim">${sigPct}%</span>`);
 
   const r = world.relayId;
   if (r >= 0 && world.alive[r]) {
@@ -472,9 +510,24 @@ async function boot() {
   };
 }
 
+let creator = null;
+
 titleEl.addEventListener('click', () => {
   titleEl.style.display = 'none';
   sfx.start();
+  openCreator();
 }, { once: true });
+
+// ⚑ Invariant #1: the creator is the business, so it is the first thing you see
+// after the title — not a menu option you might miss.
+function openCreator() {
+  if (!creator) creator = new CreatorUI(onDeploy);
+  creator.show();
+}
+
+function onDeploy(hero) {
+  currentHero = hero;
+  restart();
+}
 
 boot();

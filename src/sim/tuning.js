@@ -319,7 +319,7 @@ export const BRICK = {
 };
 
 // ---------- ENTITY TYPES / STATES (ids, not strings — they live in Uint8Arrays) ----------
-export const TYPE = { NONE:0, PLAYER:1, HOLLOW:2, RELAY:3 };
+export const TYPE = { NONE:0, PLAYER:1, HOLLOW:2, RELAY:3, BARRIER:4 };
 export const TIER = { A:0, B:1, C:2, DEAD:3 };
 export const ST = {
   IDLE:0, SEEK:1, LOITER:2, APPROACH:3, WINDUP:4, ACTIVE:5, RECOVER:6,
@@ -423,6 +423,51 @@ export const MISSION = {
   HEAL_ON_CLEAR: 0.55,
 };
 
+// ---------- M3: SIGNATURES ----------
+// ⚑ §3.5. One button, long cooldown, screen-changing. Signatures are what
+// mutations mostly act on, which is why Brick/Bramble and Brick/Gravity play
+// nothing alike. Six at first playable, ten by 1.0.
+//
+// Every one of these has to pass the LEGIBILITY RULE (§3.1 rule B): if the choice
+// does not visibly change the screen at 400 enemies, it is not a creator choice.
+// So each row names the SHAPE it makes, and the shape is the acceptance test.
+export const SIGNATURE = {
+  arc:       { name:'ARC',       cd: 9, jumps:8,  damage:26, range:5.2,  shape:'a branching tree of death' },
+  cryo:      { name:'CRYO',      cd:11, radius:5, damage:8,  freeze:2.4, shatter:34, shape:'a pause, then a spray' },
+  gravity:   { name:'GRAVITY',   cd:13, radius:7, pull:1.05, hold:0.9,  release:16, shape:'the horde becomes one ball' },
+  pyre:      { name:'PYRE',      cd:10, radius:2.6, dps:30, life:6, spreads:true, shape:'a wildfire you steer' },
+  sonic:     { name:'SONIC',     cd: 8, radius:8, coneDeg:70, damage:14, knock:9, stun:1.2, shape:'clears a wedge' },
+  bramble:   { name:'BRAMBLE',   cd:12, radius:5.5, root:3, damage:10,   shape:'freezes the geometry of the fight' },
+};
+export const SIGNATURE_ORDER = ['arc', 'cryo', 'gravity', 'pyre', 'sonic', 'bramble'];
+
+// ---------- M3: GROUND HAZARDS ----------
+// Persistent areas — PYRE's fire, GRAVITY's well. Not entities: they have no
+// body, no separation and no tokens, so they live in their own small fixed arrays
+// and cost one loop over 48 slots.
+export const HZ = { CAP: 48, FIRE: 1, WELL: 2 };
+
+// ---------- M3: ORIGINS ----------
+// ⚑ §3.4. "Near-worthless mechanically, enormous fictionally, one click." Each
+// does three jobs: a light wrinkle, a name/palette bias, and it decides what you
+// become when you fall — 6 origins × the corruption system = 6 returning-enemy
+// archetypes for zero extra design.
+export const ORIGIN_ORDER = ['bloomborn', 'labmade', 'graft', 'rig', 'relic', 'survivor'];
+export const ORIGIN_KIT = {
+  bloomborn: { label:'BLOOM-BORN', perOffer:4, corruptionMul:1.25,
+    blurb:'It was always in you. Tonight it woke up.', fallen:'THE RADIANT' },
+  labmade:   { label:'LAB-MADE', guaranteedClean:1,
+    blurb:"Vane's clinic had a file on you.", fallen:'THE SPECIMEN' },
+  graft:     { label:'GRAFT', randomAssign:true, tierBonus:1,
+    blurb:'Something alien is wearing you.', fallen:'THE PASSENGER' },
+  rig:       { label:'RIG', mutates:false, statMul:1.20,
+    blurb:'You built it in a garage.', fallen:'THE WRECK' },
+  relic:     { label:'RELIC', corruptionPerMin:2, freeHollowed:1,
+    blurb:"You picked up something you shouldn't have.", fallen:'THE RELIQUARY' },
+  survivor:  { label:'SURVIVOR', startCorruption:25, stigmaImmune:2, ignoredBelow:0.15,
+    blurb:"You were exposed and you didn't turn.", fallen:'THE FIRST' },
+};
+
 // ---------- SIM→VIEW EVENT CHANNEL ----------
 // The sim never calls the renderer. It writes fixed-width records into a
 // preallocated ring buffer and the view drains it. One-directional, zero-alloc.
@@ -432,6 +477,9 @@ export const EV = {
   // M2
   RELAY_HIT:11, RELAY_DOWN:12, CORRUPTION:13, STIGMA:14, MISSION_DONE:15,
   CARD_TAKEN:16, HEAL:17, AURA_TICK:18, CHAIN:19, SHOCKWAVE:20, TURNED:21,
+  // M3
+  SIGNATURE:22, FREEZE:23, SHATTER:24, ROOT:25, WELL:26, FIRE:27,
+  BEAM:28, BLINK:29, LEAP:30, BARRIER:31, BACKSTAB:32,
 };
 export const EV_CAP = 512;      // records per tick; overflow is dropped, never grown
 export const EV_STRIDE = 6;     // type, x, y, dirBrad, magnitude, subject

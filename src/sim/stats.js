@@ -10,8 +10,9 @@
 // Behaviours that are on/off rather than scalar live in a Uint32 flag word, so
 // checking one costs a mask test.
 
-import { STAT, STAT_BASE, FLAG, CHASSIS } from './tuning.js';
+import { STAT, STAT_BASE, FLAG, CHASSIS, ORIGIN_ORDER, ORIGIN_KIT } from './tuning.js';
 import { ALL } from './cards.js';
+import { ATTR, ATTRIBUTES, TRAITS, TRAIT_SLOTS } from './attributes.js';
 import { MAX_PLAYERS } from './world.js';
 
 export const STAT_COUNT = STAT.COUNT;
@@ -38,15 +39,38 @@ export function hasFlag(world, p, f) {
   return (world.pFlags[p] & f) !== 0;
 }
 
-export const CHASSIS_ORDER = ['brick', 'bolt'];
+// Kept in lockstep with KITS in chassis.js — the index stored in pChassis is
+// what the save file and the Registry will both persist.
+export const CHASSIS_ORDER = ['brick', 'bolt', 'beam', 'warden', 'stalker', 'titan'];
 
 // Fold the whole build down into the stat block. Called on every build change and
 // never in a tick — if this ever shows up in a profile, something is calling it
 // from the wrong place.
+// The one place a [stat, op, valuePerRank] list is applied. Cards, attributes and
+// traits all use it, which is why a trait costs data and not code.
+function applyMods(world, base, mods, rank) {
+  for (let m = 0; m < mods.length; m++) {
+    const mod = mods[m];
+    const idx = base + mod[0];
+    if (mod[1] === 'mul') {
+      let v = world.pStat[idx];
+      for (let r = 0; r < rank; r++) v *= mod[2];
+      world.pStat[idx] = v;
+    } else {
+      world.pStat[idx] += mod[2] * rank;
+    }
+  }
+}
+
 export function recomputeStats(world, p) {
   const base = p * STAT_COUNT;
   for (let i = 0; i < STAT_COUNT; i++) world.pStat[base + i] = STAT_BASE[i];
   let flags = 0;
+  world.pIronWill[p] = 0;
+  world.pOpportunist[p] = 0;
+  world.pAdrenal[p] = 0;
+  world.pPack[p] = 0;
+  world.pKineticSink[p] = 0;
 
   // 1. cards, in slot order so the fold is deterministic
   for (let s = 0; s < 5; s++) {
@@ -55,23 +79,34 @@ export function recomputeStats(world, p) {
     const card = ALL[ci];
     const rank = world.pSlotRank[p * 5 + s];
     if (card.flags) flags |= card.flags;
-    if (!card.mods) continue;
-    for (let m = 0; m < card.mods.length; m++) {
-      const mod = card.mods[m];
-      const idx = base + mod[0];
-      if (mod[1] === 'mul') {
-        // compounding per rank: rank 2 of a ×1.25 is ×1.5625, not ×1.5.
-        // That is what makes ranking a clean card feel worth the slot.
-        let v = world.pStat[idx];
-        for (let r = 0; r < rank; r++) v *= mod[2];
-        world.pStat[idx] = v;
-      } else {
-        world.pStat[idx] += mod[2] * rank;
-      }
-    }
+    // compounding per rank: rank 2 of a ×1.25 is ×1.5625, not ×1.5. That is what
+    // makes ranking a clean card feel worth the slot.
+    if (card.mods) applyMods(world, base, card.mods, rank);
   }
 
-  // 2. stigmas (§4.3) — never a pure penalty, never a pure bonus
+  // 2. attributes and traits — the creator's own contribution to the block.
+  // Folded here rather than baked into the chassis so REROLL is instant: change a
+  // pick, recompute, done.
+  for (let a = 0; a < ATTR.COUNT; a++) {
+    const rank = world.pAttr[p * ATTR.COUNT + a];
+    if (!rank) continue;
+    applyMods(world, base, ATTRIBUTES[a].mods, rank);
+  }
+  for (let t = 0; t < TRAIT_SLOTS; t++) {
+    const ti = world.pTrait[p * TRAIT_SLOTS + t];
+    if (ti < 0) continue;
+    const tr = TRAITS[ti];
+    if (tr.flags) flags |= tr.flags;
+    if (tr.mods) applyMods(world, base, tr.mods, 1);
+    // traits whose behaviour is a branch in the sim rather than a number
+    if (tr.ironWill) world.pIronWill[p] = 1;
+    if (tr.opportunist) world.pOpportunist[p] = tr.opportunist;
+    if (tr.adrenal) world.pAdrenal[p] = 1;
+    if (tr.pack) world.pPack[p] = tr.pack;
+    if (tr.kineticSink) world.pKineticSink[p] = 1;
+  }
+
+  // 3. stigmas (§4.3) — never a pure penalty, never a pure bonus
   const st = world.pStigma[p];
   if (st >= 1) {                      // SCENT
     flags |= FLAG.SCENT;
@@ -88,13 +123,23 @@ export function recomputeStats(world, p) {
     world.pStat[base + STAT.DROP_MUL] *= 2;
   }
 
-  // 3. the chassis itself
+  // 4. the chassis itself
   const kit = CHASSIS[CHASSIS_ORDER[world.pChassis[p]]];
   if (kit.speedDamage) flags |= FLAG.SPEED_DAMAGE;
 
+  // ⚑ §3.4 RIG: does not mutate, +20% base stats. A higher floor and a lower
+  // ceiling, and the origin the tutorial should default to.
+  const org = ORIGIN_ORDER[world.pOrigin[p]];
+  const okit = ORIGIN_KIT[org];
+  if (okit && okit.statMul) {
+    world.pStat[base + STAT.DAMAGE_MUL] *= okit.statMul;
+    world.pStat[base + STAT.MOVE_SPEED_MUL] *= 1 + (okit.statMul - 1) * 0.5;
+    world.pStat[base + STAT.MAX_HP] += 24;
+  }
+
   world.pFlags[p] = flags;
 
-  // 4. max HP is derived, and the current HP has to follow it or a BODY card that
+  // 5. max HP is derived, and the current HP has to follow it or a BODY card that
   //    halves your health leaves you at more HP than you can hold.
   // ⚠️ MAX_HP is additive and MAX_HP_MUL is multiplicative, on purpose: a 'mul'
   // folded onto an additive base of 0 is 0, which silently deletes the hero.

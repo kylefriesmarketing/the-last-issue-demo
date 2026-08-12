@@ -23,6 +23,7 @@ import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK } from '../sim/tuning.js';
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
+import { buildHeroCanvas } from './paperdoll.js';
 
 const GROUND_PX = 2048;
 const G_SCALE = GROUND_PX / WORLD.SIZE;          // 21.33 px per world unit
@@ -47,7 +48,9 @@ const TINT = {
   holder: 0xffcf5c,      // has a grid token: in position, about to matter
   windup: 0xff5545,      // ⚑ GoW colour scheme: red = incoming attack
   active: 0xffffff,
-  stun: 0xdfe8f5,
+  stun: 0x9fb4c9,      // hit-stagger: dimmer than idle, never brighter
+  frozen: 0x5fa8cf,    // CRYO — cold, and DARKER than the crowd
+  rooted: 0x5f7a49,    // BRAMBLE — the roots, not a highlight
   thrown: 0xffa14a,      // mid-flight: unmistakably not one of the crowd any more
   dead: 0x6a5a62,
 };
@@ -56,6 +59,9 @@ export class Renderer {
   constructor() {
     this.app = null;
     this.drawCalls = 0;
+    this.heroTex = null;
+    this.heroCustom = false;
+    this.heroPalette = null;
   }
 
   async init(canvas) {
@@ -102,6 +108,12 @@ export class Renderer {
     this.playerRing.tint = 0x000000;
     this.playerRing.alpha = 0.55;
     this.actors.addChild(this.playerRing);
+
+    this.playerHalo = new Sprite(F.ring);
+    this.playerHalo.anchor.set(0.5);
+    this.playerHalo.scale.set(PLAYER_SCALE * 1.15);
+    this.playerHalo.alpha = 0.9;
+    this.actors.addChild(this.playerHalo);
 
     this.playerSprite = new Sprite(F.player0);
     this.playerSprite.anchor.set(0.5);
@@ -154,6 +166,18 @@ export class Renderer {
     gl.drawElements = (...a) => { this._dc++; return de(...a); };
     gl.drawArrays = (...a) => { this._dc++; return da(...a); };
     if (dei) gl.drawElementsInstanced = (...a) => { this._dc++; return dei(...a); };
+  }
+
+  // ⚑ §3.6: the paper doll is composited ONCE into a single texture here. A hero
+  // that re-layered five sprites every frame would cost five draw calls for a
+  // difference nobody can see at 22 pixels per world unit.
+  setHeroLook(look, palette, silhouette) {
+    const c = buildHeroCanvas(look, palette, 128, { silhouette });
+    if (this.heroTex) this.heroTex.destroy(true);
+    this.heroTex = Texture.from(c);
+    this.playerSprite.texture = this.heroTex;
+    this.heroPalette = palette;
+    this.heroCustom = true;
   }
 
   get view() { return this.app.canvas; }
@@ -279,7 +303,11 @@ export class Renderer {
 
       const st = world.state[i];
       let tex, tint;
-      if (st === ST.WINDUP) { tex = this.windFrames[swingVariant(i)]; tint = TINT.windup; }
+      const isBound = world.bound[i] > 0;
+      if (isBound) {
+        tex = F.hollowStun;
+        tint = world.boundKind[i] === 1 ? TINT.frozen : TINT.rooted;
+      } else if (st === ST.WINDUP) { tex = this.windFrames[swingVariant(i)]; tint = TINT.windup; }
       else if (st === ST.ACTIVE) { tex = F.hollowHit; tint = TINT.active; }
       else if (st === ST.RECOVER) { tex = F.hollowHit; tint = TINT.windup; }
       else if (st === ST.THROWN || st === ST.TUMBLE) { tex = F.corpse; tint = TINT.thrown; }
@@ -291,7 +319,9 @@ export class Renderer {
           : (world.tier[i] === TIER.B ? TINT.loiter : IDLE_SHADES[i & 7]);
       }
       // hit flash overrides everything for a couple of ticks
-      if (world.hitT[i] > 3) tint = 0xffffff;
+      // a hit flash overrides for individuals only — never for something that is
+      // already carrying a field-wide state colour
+      if (!isBound && world.hitT[i] > 3) tint = 0xffe9c4;
       p.texture = tex;
       p.tint = tint;
       kids.push(p);
@@ -307,13 +337,22 @@ export class Renderer {
     if (d > 32768) d -= 65536;
     pl.rotation = (a0 + d * alpha) * (TAU / 65536);
     const act = world.pAction[0];
-    if (act === PA.WINDUP || act === PA.THROW_WINDUP || act === PA.GRAB_WINDUP) pl.texture = F.playerWind;
-    else if (act === PA.ACTIVE || act === PA.CHARGE) pl.texture = F.playerSwing;
-    else if (world.pHeld[0] >= 0) pl.texture = F.playerCarry;
-    else pl.texture = (world.tick & 8) ? F.player1 : F.player0;
-    pl.tint = world.pAction[0] === PA.DEAD ? 0x884444
-      : (world.pIframe[0] > 0 && (world.tick & 1)) ? 0xff9a6a : 0xffe2a8;
+    if (this.heroCustom) {
+      // the composited doll already carries the costume; only state tints it
+      pl.tint = world.pAction[0] === PA.DEAD ? 0x884444
+        : (world.pIframe[0] > 0 && (world.tick & 1)) ? 0xff9a6a : 0xffffff;
+      pl.scale.set(PLAYER_SCALE * 64 / 128 * (act === PA.ACTIVE ? 1.06 : 1));
+    } else {
+      if (act === PA.WINDUP || act === PA.THROW_WINDUP || act === PA.GRAB_WINDUP) pl.texture = F.playerWind;
+      else if (act === PA.ACTIVE || act === PA.CHARGE) pl.texture = F.playerSwing;
+      else if (world.pHeld[0] >= 0) pl.texture = F.playerCarry;
+      else pl.texture = (world.tick & 8) ? F.player1 : F.player0;
+      pl.tint = world.pAction[0] === PA.DEAD ? 0x884444
+        : (world.pIframe[0] > 0 && (world.tick & 1)) ? 0xff9a6a : 0xffe2a8;
+    }
     this.playerRing.position.set(pl.x, pl.y);
+    this.playerHalo.position.set(pl.x, pl.y);
+    this.playerHalo.tint = this.heroPalette ? this.heroPalette.a : 0xffcf5c;
 
     if (this.rings.visible) {
       this.rings.clear();

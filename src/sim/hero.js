@@ -23,14 +23,15 @@
 
 import {
   BRICK, INPUT, KNOCKBACK, SIM, WORLD, STAT, FLAG,
-  TYPE, ST, EV, f60ToTicks, msToTicks, secToTicks,
+  TYPE, ST, TIER, EV, f60ToTicks, msToTicks, secToTicks,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
 import { INP, PA } from './world.js';
 import { damage, hitStop, launchThrow, shockwave } from './combat.js';
 import { stealTokens } from './tokens.js';
 import { stat, hasFlag } from './stats.js';
-import { kitOf } from './chassis.js';
+import { kitOf, ABILITY, BASIC } from './chassis.js';
+import { castSignature } from './signatures.js';
 
 const BUF_ATTACK = msToTicks(INPUT.BUFFER_MS.attack);
 const BUF_GRAB = msToTicks(INPUT.BUFFER_MS.grab);
@@ -69,6 +70,7 @@ export function heroUpdate(world, p) {
   else if (world.pBufCharge[p] > 0) world.pBufCharge[p]--;
 
   if (world.pIframe[p] > 0) world.pIframe[p]--;
+  if (world.pSigCd[p] > 0) world.pSigCd[p]--;
   if (world.pChargeCd[p] > 0) {
     world.pChargeCd[p]--;
     if (world.pChargeCd[p] === 0 && world.pAbilityCharges[p] < K.ability.charges) {
@@ -93,14 +95,29 @@ export function heroUpdate(world, p) {
 
   world.facing[id] = turn(world.facing[id], want);
 
+  // ---- the signature: one button, long cooldown, screen-changing ----
+  if (inp[o + INP.SIGNATURE] > 0) {
+    inp[o + INP.SIGNATURE] = 0;
+    if (castSignature(world, p)) {
+      world.pAction[p] = PA.SIG;
+      world.pActionT[p] = f60ToTicks(10);
+      return;
+    }
+  }
+
   if (world.pBufCharge[p] > 0 && !carrying && world.pAbilityCharges[p] > 0) {
     world.pBufCharge[p] = 0;
     world.pAbilityCharges[p]--;
     if (world.pChargeCd[p] === 0) world.pChargeCd[p] = abilityCd(world, p, K);
-    world.pAction[p] = PA.CHARGE;
-    world.pActionT[p] = secToTicks(K.ability.time);
-    if (K.ability.iframes) world.pIframe[p] = secToTicks(K.ability.time) + 2;
-    world.emit(EV.CHARGE, world.px[id], world.py[id], world.facing[id], K.ability.kind, id);
+    startAbility(world, p, id, K);
+    return;
+  }
+
+  // ---- BEAM: held, not tapped. The whole chassis is this branch. ----
+  if (K.basic === BASIC.BEAM && inp[o + INP.ATTACK_HELD] > 0) {
+    world.pAction[p] = PA.BEAM;
+    world.pActionT[p] = f60ToTicks(K.beam.windupF60);
+    world.pBeamT[p] = 0;
     return;
   }
 
@@ -154,19 +171,113 @@ function abilityCd(world, p, K) {
   return t < 1 ? 1 : t;
 }
 
+// Each chassis's traversal. BLINK resolves instantly; the rest run as a state.
+function startAbility(world, p, id, K) {
+  const A = K.ability;
+  const f = world.facing[id];
+  const ticks = secToTicks(A.time);
+  if (A.iframes) world.pIframe[p] = ticks + 2;
+  world.emit(EV.CHARGE, world.px[id], world.py[id], f, A.kind, id);
+
+  if (A.kind === ABILITY.BLINK) {
+    // ⚑ STALKER. Teleport, but never THROUGH geometry — step along the line and
+    // stop at the last open point, or blink becomes a wall clip.
+    const want = A.dist * SIM.BW;
+    let best = 0;
+    for (let s = 1; s <= 12; s++) {
+      const d = (want * s) / 12;
+      const nx = world.px[id] + cos(f) * d;
+      const ny = world.py[id] + sin(f) * d;
+      if (world.solidAt(nx, ny)) break;
+      best = d;
+    }
+    world.px[id] += cos(f) * best;
+    world.py[id] += sin(f) * best;
+    world.emit(EV.BLINK, world.px[id], world.py[id], f, best, id);
+    world.pAction[p] = PA.FREE;
+    return;
+  }
+
+  if (A.kind === ABILITY.LEAP) {
+    world.pAction[p] = PA.LEAP;
+    world.pActionT[p] = ticks;
+    world.pAirborne[p] = 1;
+    world.pLeapX[p] = world.px[id];
+    world.pLeapY[p] = world.py[id];
+    world.emit(EV.LEAP, world.px[id], world.py[id], f, A.dist, id);
+    return;
+  }
+
+  world.pAction[p] = PA.CHARGE;
+  world.pActionT[p] = ticks;
+  if (A.kind === ABILITY.HOVER) world.pAirborne[p] = 1;
+}
+
 function advanceAction(world, p, id, want, K) {
   const act = world.pAction[p];
   const step = K.combo[world.pCombo[p]];
 
-  if (act === PA.CHARGE) {
-    if (K.ability.steer) world.facing[id] = turn(world.facing[id], want, K.ability.steer);
+  if (act === PA.SIG) {
+    world.vx[id] = 0;
+    world.vy[id] = 0;
+    if (--world.pActionT[p] <= 0) world.pAction[p] = PA.FREE;
+    return;
+  }
+
+  // ---- BEAM: rooted while firing. ⚑ §3.3 — that is the entire trade. ----
+  if (act === PA.BEAM) {
+    const o2 = p * INP.STRIDE;
+    world.facing[id] = turn(world.facing[id], want, 2400);
+    world.vx[id] = 0;
+    world.vy[id] = 0;
+    if (world.pActionT[p] > 0) { world.pActionT[p]--; return; }   // spin-up
+    world.pBeamT[p]++;
+    if ((world.pBeamT[p] % K.beam.tickEvery) === 0) beamHits(world, p, id, K);
+    if (world.input[o2 + INP.ATTACK_HELD] <= 0) {
+      world.pAction[p] = PA.FREE;
+      world.pBeamT[p] = 0;
+    }
+    return;
+  }
+
+  if (act === PA.LEAP) {
+    const A = K.ability;
     const f = world.facing[id];
-    const sp = K.ability.speed * stat(world, p, STAT.MOVE_SPEED_MUL);
+    const sp = (A.dist * SIM.BW) / A.time;
     world.vx[id] = cos(f) * sp;
     world.vy[id] = sin(f) * sp;
-    if (K.ability.damage > 0) chargeHits(world, p, id, K);
+    if (--world.pActionT[p] > 0) return;
+    // land: the slam scales with how far you actually travelled, so a leap into a
+    // wall is a weak landing and a full-length leap is the payoff
+    world.pAirborne[p] = 0;
+    world.vx[id] = 0;
+    world.vy[id] = 0;
+    const travelled = Math.sqrt(
+      (world.px[id] - world.pLeapX[p]) ** 2 + (world.py[id] - world.pLeapY[p]) ** 2);
+    const dmg = (K.slam.base + travelled * K.slam.perDistance) * stat(world, p, STAT.ABILITY_DAMAGE_MUL);
+    shockwave(world, world.px[id], world.py[id], K.slam.radius * SIM.BW, dmg, p);
+    hitStop(world, 'heavy', id, -1, 1);
+    world.pAction[p] = PA.FREE;
+    return;
+  }
+
+  if (act === PA.CHARGE) {
+    const A = K.ability;
+    if (A.steer) world.facing[id] = turn(world.facing[id], want, A.steer);
+    const f = world.facing[id];
+    const sp = A.speed * stat(world, p, STAT.MOVE_SPEED_MUL);
+    world.vx[id] = cos(f) * sp;
+    world.vy[id] = sin(f) * sp;
+    if (A.damage > 0) chargeHits(world, p, id, K);
     if (hasFlag(world, p, FLAG.ABILITY_TRAIL)) world.trailT[p] = 6;
-    if (--world.pActionT[p] === 0) { world.pAction[p] = PA.FREE; world.vx[id] = 0; world.vy[id] = 0; }
+    if (--world.pActionT[p] === 0) {
+      world.pAction[p] = PA.FREE;
+      world.vx[id] = 0;
+      world.vy[id] = 0;
+      world.pAirborne[p] = 0;
+      // ⚑ WARDEN drops a barrier where the dash ended: "turns terrain into a weapon"
+      if (A.dropsBarrier) dropBarrier(world, p, id, K);
+    }
     return;
   }
 
@@ -303,8 +414,21 @@ function swing(world, p, id, step, K) {
         const ang = atan2Brad(dy, dx);
         const off = bradDelta(ang, face);
         if ((off < 0 ? -off : off) > half) continue;
-        const dead = damage(world, j, dmg, world.px[id], world.py[id], kb, step.hitstop, finisher, p);
-        world.pDamageDealt[p] += dmg;
+
+        // ⚑ STALKER: ×4 from behind, almost nothing from the front. "From behind"
+        // is measured against the VICTIM's facing, not the attacker's — walking
+        // round something is the skill the chassis is asking for.
+        let d = dmg;
+        if (K.backstab) {
+          const rel = bradDelta(face, world.facing[j]);
+          const arel = rel < 0 ? -rel : rel;
+          const frontCone = degToBrad(K.backstab.coneDeg * 0.5);
+          d = Math.round(dmg * (arel < frontCone ? K.backstab.mul : K.backstab.frontMul));
+          if (arel < frontCone) world.emit(EV.BACKSTAB, world.px[j], world.py[j], ang, d, j);
+        }
+
+        const dead = damage(world, j, d, world.px[id], world.py[id], kb, step.hitstop, finisher, p);
+        world.pDamageDealt[p] += d;
         if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
         else if (!dead) hitStop(world, 'crowdChip', id, j, 1);
         hits++;
@@ -315,6 +439,134 @@ function swing(world, p, id, step, K) {
     shockwave(world, world.px[id], world.py[id], 4.2 * SIM.BW, dmg * 0.6, p);
   }
   if (hits === 0) world.emit(EV.HIT, world.px[id], world.py[id], face, 0, -1);
+}
+
+// ⚑ BEAM. A narrow cone out to nine body-widths, damaging every tick it is held.
+// The lane it cuts is the chassis's whole identity, so the cone is TIGHT — widen
+// it and BEAM becomes a worse BRICK that can't move.
+function beamHits(world, p, id, K) {
+  const reach = K.reach * stat(world, p, STAT.REACH_MUL) * SIM.BW;
+  const half = degToBrad(K.arc * stat(world, p, STAT.ARC_MUL) * 0.5);
+  const face = world.facing[id];
+  const r2 = reach * reach;
+  const dmg = Math.max(1, Math.round(
+    K.beam.dps * (K.beam.tickEvery / SIM.TICK_HZ) * stat(world, p, STAT.DAMAGE_MUL)));
+
+  world.emit(EV.BEAM, world.px[id], world.py[id], face, reach, id);
+
+  const N = world.hashW;
+  const span = Math.ceil(reach / WORLD.HASH_CELL) + 1;
+  const c = world.agentCell[id];
+  if (c < 0) return;
+  const cx = c % N;
+  const cy = (c / N) | 0;
+  for (let oy = -span; oy <= span; oy++) {
+    const ay = cy + oy;
+    if (ay < 0 || ay >= N) continue;
+    for (let ox = -span; ox <= span; ox++) {
+      const axc = cx + ox;
+      if (axc < 0 || axc >= N) continue;
+      const nc = ay * N + axc;
+      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
+        const j = world.cellItems[k];
+        if (j === id || !world.alive[j]) continue;
+        const ty = world.type[j];
+        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        const dx = world.px[j] - world.px[id];
+        const dy = world.py[j] - world.py[id];
+        if (dx * dx + dy * dy > r2) continue;
+        const off = bradDelta(atan2Brad(dy, dx), face);
+        if ((off < 0 ? -off : off) > half) continue;
+        const dead = damage(world, j, dmg, world.px[id], world.py[id], 'jab', 'crowdChip', false, p);
+        world.pDamageDealt[p] += dmg;
+        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+      }
+    }
+  }
+}
+
+// ⚑ WARDEN. A barrier is a real hole in the walkable grid, not a damage field —
+// it stamps the cost grid solid and the flow field rebuilds around it, which is
+// what "turns terrain into a weapon" actually means. Three at a time; the oldest
+// is recycled so the player never has to think about inventory.
+function dropBarrier(world, p, id, K) {
+  const B = K.barrier;
+  const f = world.facing[id];
+  const x = world.px[id] + cos(f) * B.dist;
+  const y = world.py[id] + sin(f) * B.dist;
+  if (world.solidAt(x, y)) return;
+
+  const slot = p * 4;
+  let use = -1;
+  for (let i = 0; i < B.max; i++) if (world.pBarriers[slot + i] < 0) { use = i; break; }
+  if (use < 0) {
+    // recycle the oldest
+    let oldest = 0;
+    let bestT = 0xffff;
+    for (let i = 0; i < B.max; i++) {
+      const bid = world.pBarriers[slot + i];
+      if (bid >= 0 && world.stT[bid] < bestT) { bestT = world.stT[bid]; oldest = i; }
+    }
+    removeBarrier(world, p, oldest);
+    use = oldest;
+  }
+
+  const bid = world.spawn(TYPE.BARRIER, x, y);
+  if (bid < 0) return;
+  world.hp[bid] = 9999;
+  world.state[bid] = ST.IDLE;
+  world.tier[bid] = TIER.A;
+  world.stT[bid] = secToTicks(B.life);
+  world.facing[bid] = f;
+  world.pBarriers[slot + use] = bid;
+  stampBarrier(world, x, y, B.cells, true);
+  world.emit(EV.BARRIER, x, y, f, B.cells, bid);
+}
+
+export function removeBarrier(world, p, i) {
+  const slot = p * 4 + i;
+  const bid = world.pBarriers[slot];
+  if (bid < 0) return;
+  stampBarrier(world, world.px[bid], world.py[bid], 3, false);
+  world.kill(bid);
+  world.pBarriers[slot] = -1;
+}
+
+// Write the barrier into the cost grid, and force the flow field to notice.
+function stampBarrier(world, x, y, cells, solid) {
+  const N = world.cells;
+  const cx = (x / WORLD.CELL) | 0;
+  const cy = (y / WORLD.CELL) | 0;
+  const h = cells >> 1;
+  for (let dy = -h; dy <= h; dy++) {
+    for (let dx = -h; dx <= h; dx++) {
+      const ax = cx + dx;
+      const ay = cy + dy;
+      if (ax < 1 || ay < 1 || ax >= N - 1 || ay >= N - 1) continue;
+      const c = ay * N + ax;
+      if (solid) {
+        if (world.cost[c] === 1) world.cost[c] = WORLD.WALL_COST;
+      } else if (world.cost[c] === WORLD.WALL_COST) {
+        world.cost[c] = 1;
+      }
+    }
+  }
+  // ⚠️ the field is baked from the cost grid, so a barrier that does not force a
+  // rebuild is invisible to pathing and the hollows walk straight through it.
+  world.flowGoal = -1;
+}
+
+// Barriers expire. Ticked from the run layer.
+export function barriersUpdate(world) {
+  for (let p = 0; p < world.playerCount; p++) {
+    for (let i = 0; i < 4; i++) {
+      const bid = world.pBarriers[p * 4 + i];
+      if (bid < 0) continue;
+      if (!world.alive[bid]) { world.pBarriers[p * 4 + i] = -1; continue; }
+      if (world.stT[bid] > 0) world.stT[bid]--;
+      else removeBarrier(world, p, i);
+    }
+  }
 }
 
 function chargeHits(world, p, id, K) {

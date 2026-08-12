@@ -66,6 +66,9 @@ export function crowdUpdate(world, playerId) {
       }
       continue;
     }
+    // ⚑ CRYO / BRAMBLE: bound hollows hold position and cannot act. Checked
+    // before the attack machine so a frozen mid-windup swing never lands.
+    if (world.bound[i] > 0) { world.vx[i] = 0; world.vy[i] = 0; continue; }
     if (world.hitstun[i] > 0) {
       world.hitstun[i]--;
       if (world.hitstun[i] === 0 && world.state[i] === ST.HITSTUN) world.state[i] = ST.SEEK;

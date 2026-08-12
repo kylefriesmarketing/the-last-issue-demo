@@ -105,8 +105,16 @@ function resolve(world, i, j, minD, minD2, px, py, type, state, alive, tier) {
   // through. One line, and it is the entire musou feel.
   const iIsPlayer = type[i] === TYPE.PLAYER;
   const jIsPlayer = type[j] === TYPE.PLAYER;
+  // a leaping or hovering hero is OVER the crowd — no contact in either direction
+  if (iIsPlayer && world.pAirborne[i]) return 1;
+  if (jIsPlayer && world.pAirborne[j]) return 1;
+  const iBarrier = type[i] === TYPE.BARRIER;
+  const jBarrier = type[j] === TYPE.BARRIER;
   let wi = 0.5, wj = 0.5;
-  if (iIsPlayer && !jIsPlayer) { wi = 0; wj = 1; }
+  if (iBarrier && jBarrier) return 1;
+  if (iBarrier) { wi = 0; wj = 1; }        // a barrier is terrain, not a body
+  else if (jBarrier) { wi = 1; wj = 0; }
+  else if (iIsPlayer && !jIsPlayer) { wi = 0; wj = 1; }
   else if (jIsPlayer && !iIsPlayer) { wi = 1; wj = 0; }
   // a thrown body is a projectile: it does not get shoved aside by what it hits
   else if (state[i] === ST.THROWN) { wi = 0; wj = 1; }

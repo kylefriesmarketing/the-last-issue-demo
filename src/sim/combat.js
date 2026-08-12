@@ -21,6 +21,7 @@ import { rngNext } from './rng.js';
 import { releaseTokens } from './tokens.js';
 import { stat, hasFlag } from './stats.js';
 import { wakeAround } from './run.js';
+import { shatter } from './signatures.js';
 import { PA } from './world.js';
 
 const PA_DEAD = PA.DEAD;
@@ -156,6 +157,12 @@ export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, fin
       return true;
     }
     world.emit(EV.KILL, world.px[victim], world.py[victim], dir, amount, victim);
+    // ⚑ CRYO: a frozen body does not fall over, it comes apart
+    if (world.boundKind[victim] === 1) {
+      world.boundKind[victim] = 0;      // clear FIRST, or it can shatter twice
+      world.bound[victim] = 0;
+      shatter(world, victim, by);
+    }
     if (by >= 0) onKill(world, by, world.px[victim], world.py[victim]);
     if (world.state[victim] === ST.THROWN) {
       // a dead body is still ammunition — let it finish its flight
@@ -264,7 +271,8 @@ export function shockwave(world, x, y, radius, dmg, p) {
         const dy = world.py[j] - y;
         if (dx * dx + dy * dy > r2) continue;
         const dead = damage(world, j, d, x, y, 'heavy', 'medium', false, p);
-        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+        if (p >= 0) world.pDamageDealt[p] += d;
+        if (dead && ty === TYPE.HOLLOW && p >= 0) world.pKills[p]++;
       }
     }
   }
@@ -460,7 +468,7 @@ export function hollowSwing(world, id, playerId) {
     world.emit(EV.SWING, world.px[id], world.py[id], world.facing[id], 0, id);
     return;
   }
-  if (world.pIframe[playerId] > 0) {
+  if (world.pIframe[playerId] > 0 || world.pAirborne[playerId]) {
     world.emit(EV.SWING, world.px[id], world.py[id], world.facing[id], 0, id);
     return;
   }

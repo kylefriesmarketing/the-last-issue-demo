@@ -30,6 +30,8 @@ import { crowdUpdate, crowdCoarse } from './crowd.js';
 import { spawnUpdate } from './spawn.js';
 import { auraTick, AURA_EVERY } from './combat.js';
 import { runUpdate, relayUpdate } from './run.js';
+import { hazardUpdate, boundUpdate } from './signatures.js';
+import { barriersUpdate } from './hero.js';
 
 const KB_DECAY = KNOCKBACK.DECAY_PER_TICK * SIM.BW;
 const THROW_DECAY_MUL = 3;
@@ -82,6 +84,9 @@ export function step(world) {
     world.trailT[p]--;
     auraTick(world, p);                       // the ability's burning trail
   }
+  hazardUpdate(world);
+  boundUpdate(world);
+  barriersUpdate(world);
   relayUpdate(world);
   runUpdate(world, p);
 }

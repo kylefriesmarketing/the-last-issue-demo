@@ -105,7 +105,7 @@ export function tokenUpdate(world, playerId) {
     const st = state[i];
     // availability: an enemy in a hit reaction is not a candidate
     if (st === ST.HITSTUN || st === ST.GRABBED || st === ST.THROWN || st === ST.TUMBLE) continue;
-    if (world.hitstun[i] > 0 || world.cd[i] > 0) continue;
+    if (world.hitstun[i] > 0 || world.cd[i] > 0 || world.bound[i] > 0) continue;
     const dx = world.px[i] - px;
     const dy = world.py[i] - py;
     const d2 = dx * dx + dy * dy;
