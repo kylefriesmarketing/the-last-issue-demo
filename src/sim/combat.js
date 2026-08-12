@@ -15,6 +15,7 @@
 import {
   HITSTOP, KNOCKBACK, THROW, ENCOUNTER, BRICK, TOKENS, AGGRO,
   TYPE, ST, EV, STAT, FLAG, msToTicks, f60ToTicks, SIM, WORLD,
+  STRIKEABLE, BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos } from './lut.js';
 import { rngNext } from './rng.js';
@@ -265,14 +266,14 @@ export function shockwave(world, x, y, radius, dmg, p) {
         const j = world.cellItems[k];
         if (!world.alive[j]) continue;
         const ty = world.type[j];
-        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (!STRIKEABLE[ty]) continue;
         if (world.state[j] === ST.GRABBED) continue;
         const dx = world.px[j] - x;
         const dy = world.py[j] - y;
         if (dx * dx + dy * dy > r2) continue;
         const dead = damage(world, j, d, x, y, 'heavy', 'medium', false, p);
         if (p >= 0) world.pDamageDealt[p] += d;
-        if (dead && ty === TYPE.HOLLOW && p >= 0) world.pKills[p]++;
+        if (dead && BODY[ty] && p >= 0) world.pKills[p]++;
       }
     }
   }
@@ -313,7 +314,7 @@ function shockwaveQuiet(world, x, y, radius, dmg, p) {
       const nc = ay * N + axc;
       for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
         const j = world.cellItems[k];
-        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (!world.alive[j] || !BODY[world.type[j]]) continue;
         if (world.state[j] === ST.GRABBED || world.state[j] === ST.THROWN) continue;
         const dx = world.px[j] - x;
         const dy = world.py[j] - y;

@@ -13,7 +13,7 @@
 //   >9     pathing in on the flow field
 
 import {
-  ENCOUNTER, TOKENS, SIM, WORLD, TIER, TYPE, ST, EV, AGGRO, FLAG,
+  ENCOUNTER, TOKENS, SIM, WORLD, TIER, TYPE, ST, EV, AGGRO, FLAG, LOD,
   f60ToTicks, secToTicks, TELEGRAPH_F60,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, bradTurnToward } from './lut.js';
@@ -111,6 +111,13 @@ export function crowdUpdate(world, playerId) {
       continue;
     }
 
+    // ⚑ HOLD: the crowd wants the DOOR. Without this the mission has no stakes —
+    // hollows path to the hero, so walking twenty units away means the shelter is
+    // never touched and an abandoned door survives the night. Caught by the
+    // "HOLD is losable" test, which is the mirror of "HOLD is winnable" and the
+    // more important of the two.
+    if (siege(world, i, dt)) continue;
+
     // ---- tier B: flow and integrate only. No ring discipline, no animation. ----
     if (world.tier[i] === TIER.B) {
       steerFlow(world, i, px, py, 1);
@@ -176,6 +183,9 @@ export function crowdCoarse(world, playerId, slot, slots) {
     if (world.tier[i] !== TIER.C) continue;
     if (!world.awake[i]) continue;
     if (world.state[i] === ST.THROWN || world.state[i] === ST.GRABBED) continue;
+    // ⚠️ the siege override belongs here too: kite far enough and the besiegers
+    // drop to tier C, and without this they would abandon the door and follow.
+    if (siege(world, i, 1 / LOD.C_HZ)) continue;
     // velocity persists between visits, so they walk at normal speed on a stale
     // heading rather than teleporting in bursts.
     steerFlow(world, i, px, py, 1);
@@ -198,6 +208,26 @@ function steerFlow(world, i, px, py, mul) {
   const ny = dy + dx * w;
   moveDir(world, i, nx, ny, mul, 1 / SIM.TICK_HZ);
   world.facing[i] = atan2Brad(ny, nx);
+}
+
+// A hollow closer to the besieged prop than to the hero goes for the prop and
+// stands at its face. Damage is applied by the objective's own scan (one place,
+// so the rate is tunable in one number) — this only owns the walking.
+function siege(world, i, dt) {
+  const s = world.siegeId;
+  if (s < 0 || !world.alive[s]) return false;
+  const sdx = world.px[s] - world.px[i];
+  const sdy = world.py[s] - world.py[i];
+  const sd2 = sdx * sdx + sdy * sdy;
+  const pdx = world.px[0] - world.px[i];
+  const pdy = world.py[0] - world.py[i];
+  if (sd2 >= pdx * pdx + pdy * pdy) return false;      // the hero is nearer: normal rules
+
+  const sd = Math.sqrt(sd2);
+  if (sd > world.siegeR) seekPoint(world, i, world.px[s], world.py[s], 1, dt);
+  else { world.vx[i] = 0; world.vy[i] = 0; }
+  world.facing[i] = atan2Brad(sdy, sdx);
+  return true;
 }
 
 function seekPoint(world, i, tx, ty, mul, dt) {

@@ -18,7 +18,8 @@
 // Brick/Bramble and Brick/Gravity play nothing alike.
 
 import {
-  SIGNATURE, SIGNATURE_ORDER, HZ, TYPE, ST, EV, STAT, SIM, WORLD, secToTicks,
+  SIGNATURE, SIGNATURE_ORDER, HZ, ST, EV, STAT, SIM, WORLD, secToTicks,
+  BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
 import { damage, applyKnockback, hitStop } from './combat.js';
@@ -104,7 +105,7 @@ function nearestUnstruck(world, x, y, range) {
       const nc = ay * N + axc;
       for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
         const j = world.cellItems[k];
-        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (!world.alive[j] || !BODY[world.type[j]]) continue;
         if (world.arcMark[j] === world.tick) continue;      // already on this tree
         const dx = world.px[j] - x;
         const dy = world.py[j] - y;
@@ -397,7 +398,7 @@ export function forEachHollowInRadius(world, x, y, r, fn) {
       const nc = ay * N + axc;
       for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
         const j = world.cellItems[k];
-        if (!world.alive[j] || world.type[j] !== TYPE.HOLLOW) continue;
+        if (!world.alive[j] || !BODY[world.type[j]]) continue;
         if (world.state[j] === ST.GRABBED) continue;
         const dx = world.px[j] - x;
         const dy = world.py[j] - y;

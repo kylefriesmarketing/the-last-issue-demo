@@ -55,6 +55,16 @@ const TINT = {
   dead: 0x6a5a62,
 };
 
+// Indexed by TYPE. The relay turns slowly on its own axis so it reads as ACTIVE
+// machinery — the thing broadcasting the Hollowing — rather than a rock.
+const PROP_LOOK = {
+  [TYPE.RELAY]:    { tex: 'relay',    scale: 5.6 / 64, tint: 0xc06ad8, spin: 0.004 },
+  [TYPE.SHELTER]:  { tex: 'shelter',  scale: 6.4 / 64, tint: 0x8fd6a0, spin: 0 },
+  [TYPE.CACHE]:    { tex: 'cache',    scale: 3.0 / 64, tint: 0xffcf5c, spin: 0 },
+  [TYPE.CIVILIAN]: { tex: 'civilian', scale: 1.8 / 64, tint: 0xf2e2c0, spin: 0 },
+  [TYPE.TURNED]:   { tex: 'turned',   scale: 4.2 / 64, tint: 0xff7a5c, spin: 0 },
+};
+
 export class Renderer {
   constructor() {
     this.app = null;
@@ -92,6 +102,18 @@ export class Renderer {
       roundPixels: false,
     });
     this.worldLayer.addChild(this.hollows);
+
+    // ⚠️ M4 props sit BELOW the actors and ABOVE the crowd. Below the actors
+    // because the hero is never occluded (§5.7); above the crowd because a
+    // shelter you cannot find under forty hollows is not an objective.
+    //
+    // ⚠️ The relay was INVISIBLE for all of M2 and M3 — the only way to find it
+    // was the HUD bar, and nobody noticed because every test drove to it by
+    // coordinate. Props are drawn now, all five kinds.
+    this.props = new Container();
+    this.worldLayer.addChild(this.props);
+    this.propPool = [];
+    this.propN = 0;
 
     this.actors = new Container();
     this.worldLayer.addChild(this.actors);
@@ -277,6 +299,68 @@ export class Renderer {
     this.stampN = 0;
   }
 
+  // ---- objective props ---------------------------------------------------
+
+  // A handful of entities at most — one relay or shelter, up to six civilians,
+  // five caches, one turned hero — so plain pooled Sprites rather than the
+  // particle path. Hidden rather than destroyed, so a mission change costs
+  // nothing and nothing is allocated per frame.
+  drawProps(world, alpha) {
+    this.propN = 0;
+    for (let i = 0; i < world.hi; i++) {
+      if (!world.alive[i]) continue;
+      const ty = world.type[i];
+      const look = PROP_LOOK[ty];
+      if (look === undefined) continue;
+
+      let s = this.propPool[this.propN];
+      if (!s) {
+        s = new Sprite(F.relay);
+        s.anchor.set(0.5);
+        this.props.addChild(s);
+        this.propPool.push(s);
+      }
+      this.propN++;
+      s.visible = true;
+      s.texture = F[look.tex];
+      s.scale.set(look.scale);
+      s.x = world.ppx[i] + (world.px[i] - world.ppx[i]) * alpha;
+      s.y = world.ppy[i] + (world.py[i] - world.ppy[i]) * alpha;
+      s.rotation = look.spin
+        ? (world.tick + alpha) * look.spin
+        : world.facing[i] * (TAU / 65536);
+
+      // a struck prop flashes, exactly like a struck body — the feedback rule
+      // does not get an exception for scenery
+      s.tint = world.hitT[i] > 3 ? 0xffe9c4 : look.tint;
+      s.alpha = 1;
+    }
+    // ⚠️ A shell you cannot see is a mine. The LOBBER's whole read is watching
+    // the round travel and deciding whether you are standing too close.
+    if (world.shLive) {
+      for (let i = 0; i < world.shLive.length; i++) {
+        if (!world.shLive[i]) continue;
+        let s = this.propPool[this.propN];
+        if (!s) {
+          s = new Sprite(F.relay);
+          s.anchor.set(0.5);
+          this.props.addChild(s);
+          this.propPool.push(s);
+        }
+        this.propN++;
+        s.visible = true;
+        s.texture = F.dot;
+        s.scale.set(1.5 / 64);
+        s.x = world.shX[i];
+        s.y = world.shY[i];
+        s.rotation = (world.tick + alpha) * 0.6;
+        s.tint = 0xffcf5c;
+        s.alpha = 1;
+      }
+    }
+    for (let k = this.propN; k < this.propPool.length; k++) this.propPool[k].visible = false;
+  }
+
   // ---- the frame ---------------------------------------------------------
 
   frame(world, alpha, cam, juice) {
@@ -327,6 +411,7 @@ export class Renderer {
       kids.push(p);
     }
     this.hollows.update();
+    this.drawProps(world, alpha);
 
     // ---- player ----
     const pl = this.playerSprite;

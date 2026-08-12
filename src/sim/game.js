@@ -6,30 +6,43 @@
 
 import { ST, TIER, SIM, ORIGIN_ORDER, SIGNATURE_ORDER } from './tuning.js';
 import { World, INP, PA, MAX_PLAYERS } from './world.js';
-import { buildArena, arenaStart } from './arena.js';
+import { buildArena, arenaStart, startY } from './arena.js';
 import { flowInit } from './flow.js';
 import { setDifficulty } from './tokens.js';
 import { statsInit, recomputeStats, CHASSIS_ORDER } from './stats.js';
 import { mutationsInit } from './mutations.js';
-import { runInit, spawnRelay } from './run.js';
+import { runInit, startMission } from './run.js';
+import { OBJ, OBJ_ORDER } from './objectives.js';
 import { kitOf } from './chassis.js';
+import { shellsInit, WEAPON_KEYS } from './weapons.js';
 import { applyOriginStart } from './origins.js';
+
+// What each chassis walks in with if nobody picks. Chosen so the six defaults
+// span all four families rather than clustering on melee — a player who never
+// touches the weapon row still sees the variety exists.
+// ⚠️ These are not arbitrary. A chassis whose identity is a MELEE rule must not
+// default to a gun: STALKER's ×4-from-behind only exists inside swing(), so the
+// first version of this list handed it a sidearm and quietly deleted the whole
+// chassis. Its own test caught it — backstab 20 vs frontal 20.
+const DEFAULT_WEAPON = ['fists', 'blade', 'lance', 'scatter', 'blade', 'lobber'];
 
 export function createGame(opts) {
   const seed = (opts && opts.seed !== undefined) ? opts.seed : 1;
   const world = new World(seed);
-  buildArena(world);
+  world.mapKey = (opts && opts.map) || 'plaza';
+  buildArena(world, world.mapKey);
   flowInit(world);
   setDifficulty(world, (opts && opts.difficulty) || 'normal');
 
   if (opts && opts.viewHalfDiag) world.viewHalfDiag = opts.viewHalfDiag;
   if (opts && opts.population !== undefined) world.directorForce = opts.population;
 
+  shellsInit(world);
   statsInit(world);
   mutationsInit(world);
   runInit(world);
 
-  const s = arenaStart();
+  const s = arenaStart(world, world.mapKey);
   const players = (opts && opts.players) || 1;
   world.playerCount = players > MAX_PLAYERS ? MAX_PLAYERS : players;
   for (let p = 0; p < world.playerCount; p++) {
@@ -40,7 +53,9 @@ export function createGame(opts) {
     world.pOrigin[p] = oi < 0 ? 0 : oi;
     const si = SIGNATURE_ORDER.indexOf((opts && opts.signature) || 'arc');
     world.pSig[p] = si < 0 ? 0 : si;
-    const id = world.spawnPlayer(p, s + p * SIM.BW * 2, s);
+    const wi = WEAPON_KEYS.indexOf((opts && opts.weapon) || DEFAULT_WEAPON[ci < 0 ? 0 : ci]);
+    world.pWeapon[p] = wi < 0 ? 0 : wi;
+    const id = world.spawnPlayer(p, s + p * SIM.BW * 2, startY);
     recomputeStats(world, p);
     world.hp[id] = world.pMaxHp[p];
     world.state[id] = ST.IDLE;
@@ -54,7 +69,12 @@ export function createGame(opts) {
     recomputeStats(world, p);
     world.hp[id] = world.pMaxHp[p];
   }
-  if (!(opts && opts.noRelay)) spawnRelay(world, 0);
+  if (!(opts && opts.noRelay)) {
+    const oi = opts && opts.objective !== undefined
+      ? (typeof opts.objective === 'string' ? OBJ_ORDER.indexOf(opts.objective) : opts.objective)
+      : OBJ.PURGE;
+    startMission(world, 0, oi < 0 ? OBJ.PURGE : oi);
+  }
   return world;
 }
 

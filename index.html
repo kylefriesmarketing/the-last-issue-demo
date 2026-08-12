@@ -123,6 +123,107 @@
   #runend .rowbtn { display: flex; gap: 12px; align-items: center; }
   #runend .ghost { background: none; border: 1px solid #444a5c; color: #8d93a5; }
 
+  /* ---- THE MAP: Cape Fall, nine nodes and a clock ----
+     ⚑ CUT 1 (§1.3): "open city" is a STRATEGIC MAP SCREEN, not a walkable open
+     world. FTL's sector map, Into the Breach's island grid. So it is SVG and
+     DOM — nothing here goes near the renderer, and it costs no frame budget. */
+  #map {
+    position: fixed; inset: 0; z-index: 25; display: none;
+    background: radial-gradient(circle at 50% 34%, #1e2536 0%, #0a0c12 78%);
+    flex-direction: column; align-items: center; overflow: auto; padding: 22px 0 30px;
+  }
+  #map.on { display: flex; }
+  #maphead { text-align: center; margin-bottom: 6px; }
+  #maphead h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 32px; letter-spacing: 4px;
+    margin: 0; color: var(--ink);
+  }
+  #mapclock { font-size: 11.5px; letter-spacing: 2px; opacity: .72; margin-top: 6px; }
+  #maplights { color: var(--accent); letter-spacing: 3px; font-size: 15px; margin-top: 4px; }
+  #mapwrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; justify-content: center; }
+  #mapsvg { width: min(58vw, 720px); height: min(52vh, 520px); }
+  .mnode { cursor: pointer; }
+  .mnode circle { transition: r .12s ease, stroke .12s ease; }
+  .mnode:hover circle.hit { stroke: var(--accent); stroke-width: 2.5; }
+  .mnode.here circle.hit { stroke: var(--accent); stroke-width: 2.5; }
+  .mnode.lost { cursor: not-allowed; opacity: .34; }
+  .mnode text { font-size: 9.5px; letter-spacing: 1.4px; fill: #cfd6e6; pointer-events: none; }
+  .medge { stroke: #39405a; stroke-width: 1.5; }
+  .medge.hot { stroke: #7a2f4a; stroke-width: 2.5; }
+  #mapside {
+    width: 330px; background: #161a25; border: 1px solid #313850; border-radius: 5px;
+    padding: 18px 18px 20px;
+  }
+  #mapside h3 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 22px; letter-spacing: 2px;
+    margin: 0 0 2px; color: var(--ink);
+  }
+  #mapside .sub { font-size: 11px; opacity: .6; font-family: Georgia, serif; font-style: italic; }
+  #mapside .state { font-size: 11px; letter-spacing: 2px; margin: 14px 0 4px; }
+  #mapside .line { font-size: 12.5px; line-height: 1.65; font-family: Georgia, serif; opacity: .9; }
+  #mapside .mission {
+    margin-top: 16px; padding-top: 14px; border-top: 1px solid #2c3245;
+  }
+  #mapside .mname {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 19px; letter-spacing: 2px;
+    color: var(--accent);
+  }
+  #mapside .mobj { font-size: 12.5px; margin-top: 4px; }
+  #mapside .mpress { font-size: 12px; opacity: .72; font-family: Georgia, serif; margin-top: 6px; line-height: 1.6; }
+  #mapgo {
+    margin-top: 18px; width: 100%; background: var(--accent); border: none; color: #14171f;
+    padding: 12px 0; font: inherit; font-weight: 700; font-size: 13px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 2px;
+  }
+  #mapgo:disabled { background: #333a4d; color: #6c7186; cursor: not-allowed; }
+  #maplog {
+    max-width: 900px; margin-top: 14px; font-size: 12px; font-family: Georgia, serif;
+    opacity: .8; text-align: center; line-height: 1.8; min-height: 22px;
+  }
+  #maplog .bad { color: var(--danger); }
+  #maproost {
+    margin-top: 12px; background: none; border: 1px solid #444a5c; color: #8d93a5;
+    padding: 9px 22px; font: inherit; font-size: 12px; cursor: pointer; border-radius: 3px;
+    letter-spacing: 1px;
+  }
+  #maproost:hover { color: var(--ink); border-color: #6a7186; }
+
+  /* ---- THE ROOST: the between-missions room ---- */
+  #roost {
+    position: fixed; inset: 0; z-index: 28; display: none;
+    background: rgba(8,9,14,0.94); backdrop-filter: blur(4px);
+    align-items: center; justify-content: center; flex-direction: column;
+  }
+  #roost.on { display: flex; }
+  #roostwrap { width: min(90vw, 860px); }
+  #roost h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 30px; letter-spacing: 3px;
+    margin: 0 0 4px; color: var(--ink);
+  }
+  #roost .flavour {
+    font-family: Georgia, serif; font-style: italic; font-size: 13.5px; opacity: .7;
+    margin-bottom: 20px; line-height: 1.7;
+  }
+  #rgrid { display: flex; gap: 14px; flex-wrap: wrap; }
+  .rcard {
+    flex: 1 1 240px; background: #1b1e28; border: 2px solid #3a3f4f; border-radius: 5px;
+    padding: 16px; cursor: pointer; transition: transform .09s ease, border-color .09s ease;
+  }
+  .rcard:hover:not(.spent) { transform: translateY(-4px); border-color: var(--accent); }
+  .rcard.spent { opacity: .35; cursor: not-allowed; }
+  .rcard .rname {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 20px; letter-spacing: 1px;
+  }
+  .rcard .rcost { font-size: 11px; letter-spacing: 2px; color: var(--accent); margin: 6px 0 10px; }
+  .rcard .rtext { font-size: 12.5px; line-height: 1.6; font-family: Georgia, serif; opacity: .88; }
+  #roostout {
+    margin-top: 22px; background: none; border: 1px solid #444a5c; color: #8d93a5;
+    padding: 10px 26px; font: inherit; font-size: 12px; cursor: pointer; border-radius: 3px;
+    letter-spacing: 1px;
+  }
+  #roostout:hover { color: var(--ink); border-color: #6a7186; }
+  #roostbar { font-size: 11.5px; letter-spacing: 2px; opacity: .7; margin-bottom: 18px; }
+
   /* ---- THE CREATOR. Invariant #1: this is the business. ---- */
   #creator {
     position: fixed; inset: 0; z-index: 30; display: none;
@@ -256,6 +357,30 @@
   <div class="rowbtn">
     <button class="again" id="again">NEW HERO</button>
     <button class="again ghost" id="savecover">SAVE COVER</button>
+  </div>
+</div>
+
+<div id="map">
+  <div id="maphead">
+    <h2>CAPE FALL</h2>
+    <div id="mapclock">—</div>
+    <div id="maplights">····</div>
+  </div>
+  <div id="mapwrap">
+    <svg id="mapsvg" viewBox="0 0 100 100" preserveAspectRatio="xMidYMid meet"></svg>
+    <div id="mapside"></div>
+  </div>
+  <div id="maplog"></div>
+  <button id="maproost">THE ROOST</button>
+</div>
+
+<div id="roost">
+  <div id="roostwrap">
+    <h2>THE ROOST</h2>
+    <div class="flavour">A stairwell with the door wedged shut. Somebody left a chair.</div>
+    <div id="roostbar"></div>
+    <div id="rgrid"></div>
+    <button id="roostout">BACK TO THE MAP</button>
   </div>
 </div>
 

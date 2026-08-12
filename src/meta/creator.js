@@ -23,6 +23,7 @@
 // "press REROLL twice, press DEPLOY".
 
 import { KITS } from '../sim/chassis.js';
+import { WEAPONS } from '../sim/weapons.js';
 import { ORIGIN_ORDER, ORIGIN_KIT, SIGNATURE, SIGNATURE_ORDER } from '../sim/tuning.js';
 import { ATTRIBUTES, ATTR, ATTR_POINTS, ATTR_MAX, TRAITS, TRAIT_SLOTS } from '../sim/attributes.js';
 import { heroName, rememberName } from './namegen.js';
@@ -49,16 +50,16 @@ export const ACCESSORIES = 6;
 
 // The slots the player can lock. Locking is what makes REROLL usable as the
 // primary interface: keep the one thing you liked, roll everything else.
-export const LOCKABLE = ['chassis', 'origin', 'signature', 'attrs', 'traits', 'look', 'name'];
+export const LOCKABLE = ['chassis', 'weapon', 'origin', 'signature', 'attrs', 'traits', 'look', 'name'];
 
 export function blankHero() {
   return {
-    chassis: 0, origin: 0, signature: 0,
+    chassis: 0, weapon: 0, origin: 0, signature: 0,
     attrs: [0, 0, 0, 0, 0],
     traits: [-1, -1],
     look: { head: 0, torso: 0, legs: 0, cape: 0, acc: 0, palette: 0 },
     name: '',
-    locks: { chassis: false, origin: false, signature: false, attrs: false, traits: false, look: false, name: false },
+    locks: { chassis: false, weapon: false, origin: false, signature: false, attrs: false, traits: false, look: false, name: false },
     seed: 1,
   };
 }
@@ -80,6 +81,7 @@ export function rerollHero(hero, seed) {
   hero.seed = st.s;
 
   if (!hero.locks.chassis) hero.chassis = ri(st, KITS.length);
+  if (!hero.locks.weapon) hero.weapon = ri(st, WEAPONS.length);
   if (!hero.locks.origin) hero.origin = ri(st, ORIGIN_ORDER.length);
   if (!hero.locks.signature) hero.signature = ri(st, SIGNATURE_ORDER.length);
 
@@ -146,7 +148,10 @@ export function heroSentence(hero) {
   const k = KITS[hero.chassis];
   const o = ORIGIN_KIT[ORIGIN_ORDER[hero.origin]];
   const s = SIGNATURE[SIGNATURE_ORDER[hero.signature]];
-  return `a ${o.label.toLowerCase()} ${k.name.toLowerCase()} with ${s.name.toLowerCase()}`;
+  const w = WEAPONS[hero.weapon | 0] || WEAPONS[0];
+  // ⚠️ The sentence has to carry the weapon or the biggest choice in the creator
+  // is invisible in the one line §3.2 says IS the hero.
+  return `a ${o.label.toLowerCase()} ${k.name.toLowerCase()} with ${w.name.toLowerCase()} and ${s.name.toLowerCase()}`;
 }
 
 export function pointsSpent(hero) {
@@ -165,6 +170,7 @@ export function applyHero(world, p, hero, recomputeStats, applyOriginStart) {
   world.pChassis[p] = hero.chassis;
   world.pOrigin[p] = hero.origin;
   world.pSig[p] = hero.signature;
+  world.pWeapon[p] = hero.weapon | 0;
   for (let a = 0; a < ATTR.COUNT; a++) world.pAttr[p * ATTR.COUNT + a] = hero.attrs[a];
   for (let t = 0; t < TRAIT_SLOTS; t++) world.pTrait[p * TRAIT_SLOTS + t] = hero.traits[t];
   applyOriginStart(world, p);
@@ -174,4 +180,4 @@ export function applyHero(world, p, hero, recomputeStats, applyOriginStart) {
   return world;
 }
 
-export { KITS, ORIGIN_ORDER, ORIGIN_KIT, SIGNATURE, SIGNATURE_ORDER, ATTRIBUTES, TRAITS, ATTR, ATTR_POINTS, ATTR_MAX, TRAIT_SLOTS };
+export { KITS, WEAPONS, ORIGIN_ORDER, ORIGIN_KIT, SIGNATURE, SIGNATURE_ORDER, ATTRIBUTES, TRAITS, ATTR, ATTR_POINTS, ATTR_MAX, TRAIT_SLOTS };

@@ -20,6 +20,7 @@ import { sin, cos } from './lut.js';
 import { bodyFits } from './arena.js';
 import { rollOffer } from './mutations.js';
 import { stat } from './stats.js';
+import { OBJ, setupObjective, objectiveUpdate, turnedUpdate } from './objectives.js';
 
 export const PHASE = { MISSION: 0, OFFER: 1, OVER: 2 };
 export const RESULT = { NONE: 0, DAWN: 1, TURNED: 2, DOWN: 3 };
@@ -33,6 +34,17 @@ export function runInit(world) {
   world.turned = 0;
   world.runStartTick = 0;
   world.missionStartTick = 0;
+  world.missionsFailed = 0;
+}
+
+// The one entry point for "a mission begins". M2 only ever had PURGE and called
+// spawnRelay directly; the six types share this so nothing downstream has to know
+// which one is running.
+export function startMission(world, p, kind) {
+  world.phase = PHASE.MISSION;
+  world.missionStartTick = world.tick;
+  setupObjective(world, p, kind === undefined ? OBJ.PURGE : kind);
+  if (world.objKind === OBJ.PURGE) spawnRelay(world, p);
 }
 
 // Place the relay somewhere the player has to walk to. Deterministic scan so two
@@ -82,18 +94,39 @@ export function runUpdate(world, p) {
     return;
   }
 
-  const r = world.relayId;
-  if (r < 0) return;
-  if (world.alive[r] && world.hp[r] > 0) return;
+  // the hunt target is the only enemy that steers itself
+  if (world.objKind === OBJ.HUNT) turnedUpdate(world, p);
 
-  // relay down
-  world.relayId = -1;
-  world.emit(EV.MISSION_DONE, world.px[p], world.py[p], 0, world.mission, p);
-  world.pSalvage[p] += MISSION.SALVAGE_PER_MISSION;
-  const heal = Math.round(world.pMaxHp[p] * MISSION.HEAL_ON_CLEAR);
-  if (world.hp[p] > 0 && world.hp[p] < world.pMaxHp[p]) {
-    world.hp[p] = Math.min(world.pMaxHp[p], world.hp[p] + heal);
-    world.emit(EV.HEAL, world.px[p], world.py[p], 0, heal, p);
+  let done;
+  if (world.objKind === OBJ.PURGE) {
+    const r = world.relayId;
+    if (r < 0) return;
+    if (world.alive[r] && world.hp[r] > 0) return;
+    world.relayId = -1;
+    done = true;
+  } else {
+    done = objectiveUpdate(world, p);
+    // ⚑ A failed objective is not a dead run. The timer ran out, the shelter
+    // fell — you walk away with nothing, and the district's clock keeps running.
+    // §7.2 is explicit that the city is meant to be losable one block at a time.
+    if (!done && world.objFail) { missionOver(world, p, false); return; }
+    if (!done) return;
+  }
+  missionOver(world, p, true);
+}
+
+function missionOver(world, p, won) {
+  if (won) {
+    world.emit(EV.MISSION_DONE, world.px[p], world.py[p], 0, world.mission, p);
+    world.pSalvage[p] += MISSION.SALVAGE_PER_MISSION;
+    const heal = Math.round(world.pMaxHp[p] * MISSION.HEAL_ON_CLEAR);
+    if (world.hp[p] > 0 && world.hp[p] < world.pMaxHp[p]) {
+      world.hp[p] = Math.min(world.pMaxHp[p], world.hp[p] + heal);
+      world.emit(EV.HEAL, world.px[p], world.py[p], 0, heal, p);
+    }
+  } else {
+    world.missionsFailed++;
+    world.emit(EV.MISSION_FAILED, world.px[p], world.py[p], 0, world.mission, p);
   }
 
   if (world.mission >= MISSION.BEFORE_FINALE) {
@@ -106,11 +139,10 @@ export function runUpdate(world, p) {
 }
 
 // The player has taken (or skipped) a card; start the next mission.
-export function nextMission(world, p) {
-  world.phase = PHASE.MISSION;
+export function nextMission(world, p, kind) {
   world.mission++;
   world.offerN = 0;
-  spawnRelay(world, p);
+  startMission(world, p, kind);
 }
 
 export function endRun(world, p, result) {

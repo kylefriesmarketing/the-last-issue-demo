@@ -23,6 +23,18 @@ const PHASE_T = new Float32Array([
 const PHASE_MUL = new Float32Array([0.62, 1.0, 0.30, 1.0, 0.30, 1.0]);
 const CYCLE = PHASE_T[0] + PHASE_T[1] + PHASE_T[2] + PHASE_T[3] + PHASE_T[4] + PHASE_T[5];
 
+// ⚠️⚠️ THIS FIELD IS `dirPhase`, NOT `phase`, AND THAT COST AN AFTERNOON.
+// The director's escalation stage and the RUN's phase (MISSION / OFFER / OVER)
+// both wanted to be called "phase", and for M1-M3 the collision was invisible:
+// the run layer did not exist yet in M1, and every automated test since has
+// pinned `population`, which makes directorTarget return early before it writes.
+// The moment a human loaded a real M4 mission, the director hit stage 1, the run
+// layer read that as PHASE.OFFER, and the mission ended at 50 seconds with no
+// salvage, no heal, and a card offer congratulating you.
+//
+// The lesson is not "rename the variable". It is that a struct-of-arrays world
+// is one big shared namespace, and `world.<short common noun>` is a land grab.
+// Namespace new state by its system.
 export function directorTarget(world) {
   if (world.directorForce >= 0) return world.directorForce;
   let t = world.time % CYCLE;
@@ -30,12 +42,12 @@ export function directorTarget(world) {
     if (t < PHASE_T[i]) {
       // ramp the build phases so pressure grows instead of stepping
       const mul = (i === 0) ? 0.35 + 0.35 * (t / PHASE_T[i]) : PHASE_MUL[i];
-      world.phase = i;
+      world.dirPhase = i;
       return (ENCOUNTER.TARGET_ALIVE * mul) | 0;
     }
     t -= PHASE_T[i];
   }
-  world.phase = 5;
+  world.dirPhase = 5;
   return ENCOUNTER.TARGET_ALIVE;
 }
 

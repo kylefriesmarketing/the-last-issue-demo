@@ -309,6 +309,78 @@ export function pumpEvents(world, juice, sfx, now, stampCorpse) {
       case EV.SWING:
         if (mag > 0) sfx.swing(x, y);
         break;
+
+      // ---- M5 WEAPONS ----
+      // ⚠️ Kyle, playing M4: "all these attacks should look unique." They did not
+      // — every weapon produced the same shard burst, because HIT was the only
+      // visual and every weapon routed through it. Each family now has its own
+      // read at a glance, in the frame the button goes down:
+      //   gun       a hard muzzle flash and a straight tracer
+      //   scatter   a fan of short tracers and a shove of smoke
+      //   torch     a warm cone of embers that keep drifting
+      //   lobber    a shell you can watch, then a ring
+      //   lance     a continuous line, not a burst
+
+      case EV.SHOT: {
+        // muzzle flash: bright, tiny, one frame's worth of life
+        juice.add('light');
+        juice.kick(-dx, -dy, SHAKE.DIRECTIONAL_KICK_PX[0]);
+        juice.spawn(F.puff, x + dx * 0.7, y + dy * 0.7, 0, 0, 0.07, 0.030, 0xfff3c8, 0.95, 0.9, 1.6);
+        for (let k = 0; k < 4; k++) {
+          juice.spawn(F.shard, x + dx * 0.8, y + dy * 0.8,
+            dx * (7 + Math.random() * 7) + (Math.random() - 0.5) * 5,
+            dy * (7 + Math.random() * 7) + (Math.random() - 0.5) * 5,
+            0.10, 0.020, 0xffd98a, 0.9, 0.82, 0);
+        }
+        sfx.swing(x, y);
+        break;
+      }
+      case EV.TRACER: {
+        // the round itself: a line of fast dots along the shot, so the eye can
+        // see WHERE it went rather than inferring it from what died
+        const len = mag;
+        const n = Math.min(14, Math.max(3, (len * 1.1) | 0));
+        for (let k = 0; k < n; k++) {
+          const t = (k / n) * len;
+          juice.spawn(F.dot, x + dx * t, y + dy * t, dx * 2.5, dy * 2.5,
+            0.055 + k * 0.004, 0.013, 0xffe9a8, 0.75, 1, 0);
+        }
+        break;
+      }
+      case EV.FLAME: {
+        // a cone of embers. Cheap: four per tick, drifting outward and dying.
+        for (let k = 0; k < 4; k++) {
+          const spread = (Math.random() - 0.5) * 0.55;
+          const ex = dx * Math.cos(spread) - dy * Math.sin(spread);
+          const ey = dx * Math.sin(spread) + dy * Math.cos(spread);
+          const t = 0.6 + Math.random() * mag * 0.9;
+          juice.spawn(F.puff, x + ex * t, y + ey * t,
+            ex * 3.4, ey * 3.4, 0.24 + Math.random() * 0.18, 0.020,
+            k & 1 ? 0xff9a3c : 0xffd166, 0.55, 0.9, 1.5);
+        }
+        break;
+      }
+      case EV.SHELL: {
+        juice.add('medium');
+        juice.spawn(F.puff, x + dx, y + dy, 0, 0, 0.09, 0.026, 0xffe0a0, 0.8, 0.9, 1.4);
+        sfx.swing(x, y);
+        break;
+      }
+      case EV.BLAST: {
+        // the payoff. A white core, an expanding ring, and a lot of debris.
+        juice.add('heavy');
+        juice.screenFlash(1, 0.86, 0.62, 0.26);
+        juice.spawn(F.ring, x, y, 0, 0, 0.34, 0.02, 0xffcf5c, 0.95, 1, mag * 2.6);
+        juice.spawn(F.puff, x, y, 0, 0, 0.28, 0.05, 0xfff4d6, 0.9, 0.9, 2.2);
+        for (let k = 0; k < 16; k++) {
+          const a = Math.random() * 6.283;
+          const sp = 6 + Math.random() * 14;
+          juice.spawn(F.shard, x, y, Math.cos(a) * sp, Math.sin(a) * sp,
+            0.30 + Math.random() * 0.2, 0.032, k & 1 ? 0xff7a3c : 0xffd166, 0.95, 0.88, 0);
+        }
+        sfx.throwBody(x, y);
+        break;
+      }
       case EV.GRAB:
         juice.add('grab');
         juice.spawn(F.ring, x, y, 0, 0, 0.2, 0.02, 0xffffff, 0.7, 1, 1.2);

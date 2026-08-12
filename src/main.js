@@ -10,7 +10,7 @@
 import { SIM, DT, ENCOUNTER } from './sim/tuning.js';
 import { createGame, setInput } from './sim/game.js';
 import { step } from './sim/step.js';
-import { arenaStart } from './sim/arena.js';
+import { arenaStart, startY } from './sim/arena.js';
 import { seedCrowd } from './sim/spawn.js';
 import { swingingCount } from './sim/tokens.js';
 import { PA } from './sim/world.js';
@@ -18,11 +18,14 @@ import { Renderer } from './view/render.js';
 import { Camera } from './view/camera.js';
 import { Juice, pumpEvents } from './view/juice.js';
 import { Sfx } from './audio/sfx.js';
-import { PHASE, nextMission, runReport } from './sim/run.js';
+import { PHASE, runReport } from './sim/run.js';
 import { takeCard, buildSummary, addCorruption } from './sim/mutations.js';
 import { ALL, GRADE_NAME, SLOT_NAME, FUSION_START } from './sim/cards.js';
 import { stat } from './sim/stats.js';
-import { STAT, MISSION } from './sim/tuning.js';
+import { STAT, MISSION, TYPE } from './sim/tuning.js';
+import { OBJ, objectiveLabel, objectiveProgress } from './sim/objectives.js';
+import { MapUI } from './meta/mapui.js';
+import { takeCarry, applyCarry } from './meta/carry.js';
 import { drawCover } from './meta/cover.js';
 import { heroNameFor, earnedEpithet } from './meta/namegen.js';
 import { CreatorUI } from './meta/creatorui.js';
@@ -49,6 +52,20 @@ let juice = null;
 let world = null;
 let paused = false;
 
+// ⚑ The map owns "where next"; main.js owns "what happens there". The Roost
+// reaches back into the run through explicit hooks so meta/ never imports sim/.
+const mapUI = new MapUI((i, missionKey, mapKey) => onDistrict(i, missionKey, mapKey));
+mapUI.setHooks({
+  hp: () => (carry ? carry.hp : (world ? world.hp[0] : 0)),
+  maxHp: () => (carry ? carry.maxHp : (world ? world.pMaxHp[0] : 0)),
+  corruption: () => (carry ? carry.corruption : 0),
+  salvage: () => (carry ? carry.salvage : (world ? world.pSalvage[0] : 0)),
+  spend: (n) => { if (carry) carry.salvage -= n; },
+  heal: (n) => { if (carry) carry.hp = Math.min(carry.maxHp, carry.hp + n); },
+  cleanse: (n) => { if (carry) carry.corruption = Math.max(0, carry.corruption - n); },
+  sharpen: () => { sharpened = true; },
+});
+
 // ---- input ---------------------------------------------------------------
 
 const keys = Object.create(null);
@@ -63,7 +80,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Space') { press.charge = 1; e.preventDefault(); }
   if (e.code === 'KeyE' || e.code === 'KeyQ') press.signature = 1;
   if (e.code === 'KeyP') paused = !paused;
-  if (e.code === 'KeyR') restart();
+  if (e.code === 'KeyR') restart(world.mapKey, world.objKind);
   if (e.code === 'KeyF') { debugRings = !debugRings; renderer.rings.visible = debugRings; }
   if (e.code === 'Digit1') setPopulation(100);
   if (e.code === 'Digit2') setPopulation(ENCOUNTER.TARGET_ALIVE);
@@ -140,33 +157,42 @@ function setPopulation(n) {
 }
 
 let currentHero = null;
+let carry = null;              // the run, minus where it is standing (meta/carry.js)
+let atDistrict = -1;
+let sharpened = false;
 
-function newWorld() {
+function newWorld(mapKey, objective) {
   const w = createGame({
     seed: (Math.random() * 1e9) | 0,
     difficulty: 'normal',
     chassis: currentHero ? KITS[currentHero.chassis].key : 'brick',
+    map: mapKey || 'plaza',
+    objective: objective === undefined ? 'purge' : objective,
   });
   if (currentHero) {
     applyHero(w, 0, currentHero, recomputeStats, applyOriginStart);
     renderer.setHeroLook(currentHero.look, PALETTES[currentHero.look.palette],
       KITS[currentHero.chassis].silhouette);
   }
-  const s = arenaStart();
+  // ⚠️ ORDER MATTERS. applyHero writes the creator's picks; applyCarry then
+  // overwrites them with what the run has become. The other way round and every
+  // card you took is wiped the moment you cross the map.
+  applyCarry(w, 0, carry, recomputeStats);
+  const s = arenaStart(w, w.mapKey);
   // a starting crowd, so the first thing you see is a horde rather than an
   // empty plaza filling up over twenty seconds
-  seedCrowd(w, 260, s, s, 11, 34);
+  seedCrowd(w, 260, s, startY, 11, 34);
   w.copyStateToPrev();
   return w;
 }
 
-function restart() {
+function restart(mapKey, objective) {
   hideOverlays();
-  world = newWorld();
+  world = newWorld(mapKey, objective);
   renderer.paintArena(world);
   cam.init = false;
   acc = 0;
-  hpEl.style.width = '100%';
+  hpEl.style.width = `${(world.hp[0] / world.pMaxHp[0]) * 100}%`;
 }
 
 function resize() {
@@ -257,9 +283,15 @@ function advance(frameTime, t, draw) {
 function frame(nowMs) {
   requestAnimationFrame(frame);
   const t = nowMs / 1000;
-  advance(Math.min(t - prev, SIM.FRAME_CLAMP), t, true);    // ⚑ spiral-of-death guard
+  // ⚠️ The map and the Roost are SCREENS, not overlays over a live fight. Without
+  // this the crowd keeps swinging behind them and you come back to a corpse.
+  const onMap = mapEl.classList.contains('on') || roostEl.classList.contains('on');
+  advance(onMap ? 0 : Math.min(t - prev, SIM.FRAME_CLAMP), t, true);   // ⚑ spiral-of-death guard
   prev = t;
 }
+
+const mapEl = document.getElementById('map');
+const roostEl = document.getElementById('roost');
 
 function stampCorpse(x, y, ang) {
   renderer.stampCorpse(x, y, ang);
@@ -270,6 +302,17 @@ function stampCorpse(x, y, ang) {
 const offerEl = document.getElementById('offer');
 const cardsEl = document.getElementById('cards');
 const pityEl = document.getElementById('pity');
+const offerH2 = document.querySelector('#offer h2');
+
+// What the room says when you leave without the thing you came for. §2.3's rule
+// holds even here: nobody is scolded, because nobody in Cape Fall is a villain.
+const FAIL_LINE = {
+  1: 'YOU COULD NOT GET THEM ALL OUT',
+  2: 'THE SHELTER IS GONE',
+  3: 'THE CLOCK BEAT YOU TO IT',
+  4: 'IT IS STILL OUT THERE',
+  5: "VANE'S DATA IS STILL DOWN THERE",
+};
 const runendEl = document.getElementById('runend');
 const coverEl = document.getElementById('covershot');
 const objEl = document.getElementById('obj');
@@ -278,10 +321,17 @@ const corrFill = document.getElementById('corrfill');
 const corrLabel = document.getElementById('corrlabel');
 let overlayShown = false;
 
+// ⚠️ THE STUCK-ON-DEATH LOOP LIVED HERE. `overlayShown` used to be set by this
+// function only — i.e. by whoever the FRAME LOOP happened to route through. Every
+// other caller (choose() showing the run-end at the last mission, "NEW HERO"
+// reopening the creator) left it false, so on the very next frame the loop saw
+// `phase !== MISSION && !overlayShown` and re-opened the same screen. The cover
+// redrew every frame and TAKE NOTHING did nothing you could see.
+// Each screen now claims the flag itself, so it cannot depend on the route in.
 function showOverlayFor(phase) {
-  overlayShown = true;
   if (phase === PHASE.OFFER) showOffer();
   else if (phase === PHASE.OVER) showRunEnd();
+  else overlayShown = true;
 }
 
 function hideOverlays() {
@@ -291,6 +341,7 @@ function hideOverlays() {
 }
 
 function showOffer() {
+  overlayShown = true;
   cardsEl.textContent = '';
   const held = buildSummary(world, 0);
   // ⚑ §4.2: show the pity state. Visible pity is input randomness (informative);
@@ -301,10 +352,16 @@ function showOffer() {
   // player can see it climbing and knows why.
   const pct = Math.max(0, (0.03 + world.pity) * 100);
   const off = world.pity * 100;
+  // ⚠️ This header said "MISSION n CLEARED" unconditionally, which was true for
+  // all of M2 and M3 — the only way out of a purge was to destroy the relay. M4
+  // added five objectives you can FAIL and still walk away from, and the first
+  // live HOLD lost its shelter and was congratulated for it.
   pityEl.textContent =
-    `MISSION ${world.mission} CLEARED  ·  HOLLOWED CHANCE ${pct.toFixed(1)}%  ` +
+    (world.objFail ? `${FAIL_LINE[world.objKind] || 'MISSION LOST'}` : `MISSION ${world.mission} CLEARED`) +
+    `  ·  HOLLOWED CHANCE ${pct.toFixed(1)}%  ` +
     `(PITY ${off >= 0 ? '+' : '−'}${Math.abs(off).toFixed(0)}%, +1% PER CLEAN)  ·  ` +
     `SALVAGE ${world.pSalvage[0]}`;
+  offerH2.textContent = world.objFail ? 'YOU STILL LEARNED SOMETHING' : 'THE HOLLOWING TEACHES';
 
   for (let k = 0; k < world.offerN; k++) {
     const ci = world.offerIds[k];
@@ -337,16 +394,56 @@ function showOffer() {
   offerEl.classList.add('on');
 }
 
+// A card taken (or refused) ends the district. ⚠️ M2/M3 went straight into the
+// next mission in the same world; M4 goes back to the MAP, because choosing where
+// to go next is the decision the whole city layer exists to offer.
 function choose(cardIndex, offerSlot) {
-  if (cardIndex >= 0) takeCard(world, 0, cardIndex, offerSlot);
+  if (cardIndex >= 0) {
+    takeCard(world, 0, cardIndex, offerSlot);
+    if (sharpened) {
+      // the Roost's SHARPEN: one extra rank on the next card you take
+      const slot = ALL[cardIndex].slot;
+      const si = SLOT_INDEX[slot];
+      if (si !== undefined && world.pSlotCard[si] === cardIndex) {
+        world.pSlotRank[si] = Math.min(3, world.pSlotRank[si] + 1);
+        recomputeStats(world, 0);
+      }
+      sharpened = false;
+    }
+  }
   hideOverlays();
-  nextMission(world, 0);
-  acc = 0;
+
+  const won = !world.objFail;
+  const purged = world.objKind === OBJ.PURGE && won;
+  const saved = world.civSaved - (carry ? carry.civSaved : 0);
+  carry = takeCarry(world, 0);
+  // ⚠️ M2/M3 incremented the mission counter inside nextMission(), which M4 no
+  // longer calls — the run went back to the map instead. Without this the counter
+  // sticks at 1 forever, BEFORE_FINALE is never reached, and the run has no end.
+  carry.mission = world.mission + 1;
+
+  // ⚑ §7.6: after MISSIONS_BEFORE_FINALE the Spire opens. Until the finale exists
+  // (M6) the run still ends on the mission count, so the cover still gets drawn.
+  if (world.mission >= MISSION.BEFORE_FINALE) { showRunEnd(); return; }
+
+  const events = mapUI.resolve(atDistrict, won, saved, purged);
+  showMap(events);
 }
+
+// The map is a screen, and while it is up the dead/finished world must not be
+// allowed to re-open its own overlay behind it.
+function showMap(events) {
+  overlayShown = true;
+  mapUI.show(events);
+}
+
+// slot name → index into pSlotCard/pSlotRank, matching CARDS.SLOTS order.
+const SLOT_INDEX = { STRIKE: 0, MOVE: 1, SIGNATURE: 2, AURA: 3, BODY: 4 };
 
 document.getElementById('skip').addEventListener('click', () => choose(-1, -1));
 
 function showRunEnd() {
+  overlayShown = true;
   const report = runReport(world, 0);
   const build = buildSummary(world, 0);
   const name = currentHero ? currentHero.name : heroNameFor(world.seed);
@@ -359,13 +456,42 @@ function showRunEnd() {
   runendEl.classList.add('on');
 }
 
-document.getElementById('again').addEventListener('click', () => { hideOverlays(); openCreator(); });
+document.getElementById('again').addEventListener('click', () => {
+  hideOverlays();
+  mapUI.hide();
+  carry = null;
+  openCreator();
+});
 document.getElementById('savecover').addEventListener('click', () => {
   const a = document.createElement('a');
   a.download = `the-last-issue-${world.seed}.png`;
   a.href = coverEl.toDataURL('image/png');
   a.click();
 });
+
+// Distance to the thing the mission is actually about. ⚠️ Not decoration —
+// an objective you cannot find is an objective the player walks past, and M2/M3
+// shipped with the relay drawn nowhere at all.
+function objectiveGuide(world) {
+  let target = -1;
+  if (world.objKind === OBJ.PURGE) target = world.relayId;
+  else if (world.objKind === OBJ.HUNT) target = world.huntId;
+  else if (world.shelterId >= 0) target = world.shelterId;
+  else target = nearestOfType(world, TYPE.CACHE);
+  if (target < 0 || !world.alive[target]) return '';
+  const d = Math.hypot(world.px[target] - world.px[0], world.py[target] - world.py[0]);
+  return `  ·  ${d.toFixed(0)}m`;
+}
+
+function nearestOfType(world, type) {
+  let best = -1, bd = Infinity;
+  for (let i = 0; i < world.hi; i++) {
+    if (!world.alive[i] || world.type[i] !== type) continue;
+    const d = (world.px[i] - world.px[0]) ** 2 + (world.py[i] - world.py[0]) ** 2;
+    if (d < bd) { bd = d; best = i; }
+  }
+  return best;
+}
 
 function pct(p) {
   const a = Float64Array.from(frameSamples).filter((v) => v > 0).sort((x, y) => x - y);
@@ -399,17 +525,17 @@ function updateHud() {
     `   <span class="k">E</span> ${sig.name} ` +
     (world.pSigCd[0] === 0 ? '<span class="k">READY</span>' : `<span class="dim">${sigPct}%</span>`);
 
-  const r = world.relayId;
-  if (r >= 0 && world.alive[r]) {
-    const f = Math.max(0, world.hp[r]) / Math.max(1, world.relayMaxHp);
-    objFill.style.width = `${f * 100}%`;
-    const d = Math.hypot(world.px[r] - world.px[0], world.py[r] - world.py[0]);
-    objEl.firstChild.textContent =
-      `PURGE THE RELAY  ·  ${world.mission}/${MISSION.BEFORE_FINALE}  ·  ${d.toFixed(0)}m`;
-  } else {
-    objFill.style.width = '0%';
-    objEl.firstChild.textContent = 'RELAY DOWN';
-  }
+  // ⚑ The objective chip reads the OBJECTIVE, not the relay. Six mission types
+  // now, and a HUD that only knows how to say "purge the relay" is a HUD that
+  // lies on five of them.
+  // ⚠️ Read it out loud before shipping a HUD string. The first version put the
+  // mission counter AFTER the objective and produced
+  // "HOLD THE SHELTER · WAVE 1/3 · 1/5 · 5m" — three fractions in a row, two of
+  // them counting different things.
+  objFill.style.width = `${objectiveProgress(world) * 100}%`;
+  objEl.firstChild.textContent =
+    `MISSION ${world.mission}/${MISSION.BEFORE_FINALE}` +
+    `  —  ${objectiveLabel(world)}${objectiveGuide(world)}`;
 
   let held = world.pHeld[0] >= 0 ? 'CARRYING' : '';
   if (world.pAction[0] === PA.DEAD) held = 'DOWN';
@@ -521,13 +647,24 @@ titleEl.addEventListener('click', () => {
 // ⚑ Invariant #1: the creator is the business, so it is the first thing you see
 // after the title — not a menu option you might miss.
 function openCreator() {
+  overlayShown = true;
   if (!creator) creator = new CreatorUI(onDeploy);
   creator.show();
 }
 
+// A new hero means a new night: fresh city, fresh carry.
 function onDeploy(hero) {
   currentHero = hero;
-  restart();
+  carry = null;
+  sharpened = false;
+  mapUI.newCity((Math.random() * 1e9) | 0);
+  showMap(null);
+}
+
+// The map screen picked a district. Build that district's arena and objective.
+function onDistrict(index, missionKey, mapKey) {
+  atDistrict = index;
+  restart(mapKey, missionKey);
 }
 
 boot();

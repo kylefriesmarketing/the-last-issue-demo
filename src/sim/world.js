@@ -75,6 +75,10 @@ export class World {
     this.bound = new Uint8Array(MAX_AGENTS);        // ticks held in place — CRYO / BRAMBLE
     this.boundKind = new Uint8Array(MAX_AGENTS);    // 1 frozen (shatters), 2 rooted
     this.arcMark = new Int32Array(MAX_AGENTS);      // tick this agent was last chained to
+    this.civLed = new Uint8Array(MAX_AGENTS);       // a civilian you have collected keeps going
+    this.civSteer = new Uint16Array(MAX_AGENTS);    // committed deflection heading, brads
+    this.civHold = new Uint8Array(MAX_AGENTS);      // 1 while wall-following
+    this.civLeave = new Float32Array(MAX_AGENTS);   // distance to the goal when hugging began
 
     // Previous tick's transform, for the renderer to interpolate against. The sim
     // never reads these; they exist so 30Hz looks like 60.
@@ -122,6 +126,7 @@ export class World {
     this.pLeapX = new Float32Array(MAX_PLAYERS);    // where the leap started, for slam scaling
     this.pLeapY = new Float32Array(MAX_PLAYERS);
     this.pBeamT = new Uint16Array(MAX_PLAYERS);     // ticks the beam has been held
+    this.pWeapon = new Uint8Array(MAX_PLAYERS);     // index into WEAPONS — the left mouse button
     this.pAttr = new Uint8Array(MAX_PLAYERS * 5);   // attribute ranks, see attributes.js
     this.pTrait = new Int16Array(MAX_PLAYERS * 2);  // chosen traits, -1 empty
     this.pIronWill = new Uint8Array(MAX_PLAYERS);
@@ -200,8 +205,28 @@ export class World {
     // ---------- director ----------
     this.spawnAccum = 0;
     this.wave = 0;
-    this.phase = 0;
+    this.phase = 0;                                 // run phase: MISSION / OFFER / OVER
+    this.dirPhase = 0;                              // the DIRECTOR's escalation stage — different thing
     this.directorForce = -1;                        // ≥0 pins the population (tests, demos)
+
+    // ---------- M4: the objective ----------
+    this.objKind = 0;
+    this.objDone = 0;
+    this.objTotal = 0;
+    this.objTimer = 0;
+    this.objFail = 0;
+    this.shelterId = -1;
+    this.huntId = -1;
+    this.cacheN = 0;
+    this.civN = 0;
+    this.civSaved = 0;
+    this.holdWave = 0;
+    this.turnedSwing = 0;
+    this.siegeId = -1;                              // a prop the crowd attacks instead of you
+    this.siegeR = 0;
+    this.mapKey = 'plaza';
+    this.openX = 0;                                 // findOpenNear publishes here
+    this.openY = 0;
 
     // ---------- LOD ----------
     // Half the screen diagonal in world units. The renderer sets this from the
@@ -265,6 +290,10 @@ export class World {
     this.awake[id] = 0;
     this.bound[id] = 0;
     this.boundKind[id] = 0;
+    this.civLed[id] = 0;
+    this.civSteer[id] = 0;
+    this.civHold[id] = 0;
+    this.civLeave[id] = 0;
     if (id >= this.hi) this.hi = id + 1;
     if (type !== TYPE.PLAYER) this.count++;
     return id;

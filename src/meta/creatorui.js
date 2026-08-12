@@ -7,7 +7,7 @@
 import {
   rerollHero, blankHero, rollName, heroSentence, pointsLeft, applyHero,
   PALETTES, HEADS, TORSOS, LEGS, CAPES, ACCESSORIES,
-  KITS, ORIGIN_ORDER, ORIGIN_KIT, SIGNATURE, SIGNATURE_ORDER,
+  KITS, WEAPONS, ORIGIN_ORDER, ORIGIN_KIT, SIGNATURE, SIGNATURE_ORDER,
   ATTRIBUTES, TRAITS, ATTR, ATTR_POINTS, ATTR_MAX, TRAIT_SLOTS,
 } from './creator.js';
 import { drawPortrait } from '../view/paperdoll.js';
@@ -75,6 +75,7 @@ export class CreatorUI {
     this.renderDoll();
     this.cols.textContent = '';
     this.cols.appendChild(this.rowChassis());
+    this.cols.appendChild(this.rowWeapon());
     this.cols.appendChild(this.rowOrigin());
     this.cols.appendChild(this.rowSignature());
     this.cols.appendChild(this.rowAttrs());
@@ -136,12 +137,22 @@ export class CreatorUI {
   }
 
   rowChassis() {
-    const d = this.row('CHASSIS — HOW YOU MOVE AND HOW YOU HIT', 'chassis');
+    const d = this.row('CHASSIS — HOW YOU MOVE', 'chassis');
     this.opts(d, KITS.map((k) => k.name), (i) => i === this.hero.chassis,
       (i) => { this.hero.chassis = i; });
     const k = KITS[this.hero.chassis];
     this.desc(d, `${k.blurb}<br><b>${k.horde}</b> &nbsp;·&nbsp; ${k.hp} HP &nbsp;·&nbsp; ` +
       `${k.ability.name}${k.grab ? ' &nbsp;·&nbsp; can grab and throw' : ' &nbsp;·&nbsp; <i>cannot grab</i>'}`);
+    return d;
+  }
+
+  rowWeapon() {
+    const d = this.row('WEAPON — WHAT THE LEFT BUTTON DOES', 'weapon');
+    this.opts(d, WEAPONS.map((w) => w.name), (i) => i === this.hero.weapon,
+      (i) => { this.hero.weapon = i; });
+    const w = WEAPONS[this.hero.weapon];
+    this.desc(d, `<b>${w.family}</b> &nbsp;·&nbsp; ${w.blurb}<br>` +
+      `<span style="opacity:.72"><i>${w.answer}</i></span>`);
     return d;
   }
 

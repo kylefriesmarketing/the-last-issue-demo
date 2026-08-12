@@ -122,6 +122,91 @@ function drawShard(g, x, y) {
   g.restore();
 }
 
+// ---- M4 objective props ---------------------------------------------------
+//
+// ⚠️ §5.7 again: at this density the readable channels are SILHOUETTE and state
+// colour, nothing else. So each of these is one unmistakable outline seen from
+// above and drawn white, and the renderer owns the tint. The shapes are chosen to
+// be distinguishable at a glance in a crowd of round-shouldered hollows: the
+// relay is a spiked star, the shelter a wide arch, the cache a hard-edged box,
+// the civilian a small upright figure, the turned hero a big hollow with a cape.
+
+function drawRelay(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  for (let k = 0; k < 12; k++) {
+    const a = (k / 12) * Math.PI * 2;
+    const r = (k & 1) ? 10 : 25;
+    const px = cx + Math.cos(a) * r;
+    const py = cy + Math.sin(a) * r * 0.92;
+    if (k === 0) g.moveTo(px, py); else g.lineTo(px, py);
+  }
+  g.closePath();
+  g.fill();
+  g.globalAlpha = 0.55;
+  g.beginPath(); g.arc(cx, cy, 7, 0, Math.PI * 2); g.fill();
+  g.restore();
+}
+
+function drawShelter(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  g.beginPath();
+  g.moveTo(cx - 26, cy + 20);
+  g.lineTo(cx - 26, cy - 6);
+  g.lineTo(cx, cy - 24);
+  g.lineTo(cx + 26, cy - 6);
+  g.lineTo(cx + 26, cy + 20);
+  g.closePath();
+  g.fill();
+  // the doorway, cut out — a shelter has to read as somewhere you can get INTO
+  g.globalCompositeOperation = 'destination-out';
+  g.fillRect(cx - 8, cy + 2, 16, 18);
+  g.restore();
+}
+
+function drawCache(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  g.fillRect(cx - 18, cy - 14, 36, 28);
+  g.globalCompositeOperation = 'destination-out';
+  g.fillRect(cx - 18, cy - 3, 36, 6);
+  g.fillRect(cx - 3, cy - 14, 6, 28);
+  g.restore();
+}
+
+function drawCivilian(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 4, 10, 1.15);          // body: narrower than a hollow
+  blob(g, cx, cy - 11, 7, 1);             // head
+  g.fillRect(cx - 13, cy - 2, 5, 12);     // arms held in, not reaching
+  g.fillRect(cx + 8, cy - 2, 5, 12);
+  g.restore();
+}
+
+function drawTurned(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  // the cape: what it used to be, still on its shoulders
+  g.beginPath();
+  g.moveTo(cx - 24, cy + 22); g.lineTo(cx - 12, cy - 12);
+  g.lineTo(cx + 12, cy - 12); g.lineTo(cx + 24, cy + 22);
+  g.closePath();
+  g.globalAlpha = 0.55; g.fill(); g.globalAlpha = 1;
+  blob(g, cx, cy + 1, 16, 1.05);
+  blob(g, cx, cy - 17, 10, 1);
+  g.fillRect(cx - 25, cy - 8, 9, 22);
+  g.fillRect(cx + 16, cy - 8, 9, 22);
+  g.restore();
+}
+
 // Comic lettering, baked once. Text objects would mint a texture per string and
 // blow the draw-call budget the first time forty of them land in one frame.
 function drawWord(g, x, y, w, h, word) {
@@ -179,6 +264,12 @@ export function buildAtlas() {
   put('playerWind', (x, y) => drawPlayer(g, x, y, -1.9, -1.4, -4));
   put('playerSwing', (x, y) => drawPlayer(g, x, y, 0.15, 1.5, 7));
   put('playerCarry', (x, y) => drawPlayer(g, x, y, -0.35, 0.35, 2));
+
+  put('relay', (x, y) => drawRelay(g, x, y));
+  put('shelter', (x, y) => drawShelter(g, x, y));
+  put('cache', (x, y) => drawCache(g, x, y));
+  put('civilian', (x, y) => drawCivilian(g, x, y));
+  put('turned', (x, y) => drawTurned(g, x, y));
 
   put('dot', (x, y) => drawSoft(g, x, y, 7, 0.4));
   put('puff', (x, y) => drawSoft(g, x, y, 26, 0.15));

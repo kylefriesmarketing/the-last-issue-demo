@@ -44,6 +44,7 @@ export function flowInit(world) {
   world.flowBuilding = false;
   world.lastRebuildTick = -9999;
   world.dist.fill(0xffff);
+  staticFieldInit(world);
 }
 
 // Start or continue building the field. Call once per tick, before sampling.
@@ -153,6 +154,93 @@ function expand(world, budget) {
   }
 }
 
+// ---------- the second field: a goal that never moves ----------
+//
+// ⚠️ M4 needed civilians to walk to a shelter, and three increasingly clever
+// steering hacks were built and measured before this one: a forward probe
+// (oscillated in corners, seed 47 paced a wall for 200s), committed deflection
+// (fixed 7 of 10 seeds), and full bug2 wall-following (fixed 4 of 12 and made the
+// good seeds worse). All three were reinventing pathfinding badly.
+//
+// The actual answer was already in the file. The shelter NEVER MOVES, so its
+// field is built ONCE — no amortisation, no double buffer, no hysteresis, one
+// synchronous BFS at mission start over 16,384 cells (~0.35ms measured). It has
+// its own queue because the player's field may be mid-build when a mission starts.
+export function staticFieldInit(world) {
+  const n = world.cells * world.cells;
+  world.sDist = new Uint16Array(n);
+  world.sFlowX = new Float32Array(n);
+  world.sFlowY = new Float32Array(n);
+  world.sQueue = new Int32Array(n + 1);
+  world.sGoal = -1;
+}
+
+export function buildStaticField(world, goalX, goalY) {
+  const N = world.cells;
+  const cost = world.cost;
+  const dist = world.sDist;
+  const fx = world.sFlowX;
+  const fy = world.sFlowY;
+  const q = world.sQueue;
+
+  let g = world.cellOf(goalX, goalY);
+  if (cost[g] === WORLD.WALL_COST) {
+    const gx = g % N, gy = (g / N) | 0;
+    let found = -1;
+    for (let r = 1; r <= 8 && found < 0; r++) {
+      for (let dy = -r; dy <= r && found < 0; dy++) {
+        for (let dx = -r; dx <= r; dx++) {
+          const ax = gx + dx, ay = gy + dy;
+          if (ax < 0 || ay < 0 || ax >= N || ay >= N) continue;
+          const c = ay * N + ax;
+          if (cost[c] !== WORLD.WALL_COST) { found = c; break; }
+        }
+      }
+    }
+    if (found < 0) { world.sGoal = -1; return false; }
+    g = found;
+  }
+
+  dist.fill(0xffff);
+  dist[g] = 0;
+  fx[g] = 0;
+  fy[g] = 0;
+  q[0] = g;
+  let head = 0, tail = 1;
+
+  while (head < tail) {
+    const c = q[head++];
+    const cx = c % N;
+    const cy = (c / N) | 0;
+    const d = dist[c] + 1;
+    for (let k = 0; k < 8; k++) {
+      const ax = cx + NX[k];
+      const ay = cy + NY[k];
+      if (ax < 0 || ay < 0 || ax >= N || ay >= N) continue;
+      const nc = ay * N + ax;
+      if (cost[nc] === WORLD.WALL_COST) continue;
+      if (dist[nc] !== 0xffff) continue;
+      if (k >= 4) {
+        if (cost[cy * N + ax] === WORLD.WALL_COST) continue;
+        if (cost[ay * N + cx] === WORLD.WALL_COST) continue;
+      }
+      dist[nc] = d;
+      fx[nc] = -DX[k];
+      fy[nc] = -DY[k];
+      q[tail++] = nc;
+    }
+  }
+  world.sGoal = g;
+  return true;
+}
+
+// Bilinear sample of the static field at a world position. Writes sampleX/sampleY
+// like flowSample and returns false when there is no route (walled-off pocket).
+export function staticSample(world, x, y) {
+  if (world.sGoal < 0) { world.sampleX = 0; world.sampleY = 0; return false; }
+  return bilinear(world, x, y, world.sDist, world.sFlowX, world.sFlowY);
+}
+
 // ---------- sampling ----------
 
 // Writes the steering direction for agent `id` into world.sampleX / world.sampleY.
@@ -181,6 +269,10 @@ export function flowSample(world, id, goalX, goalY) {
   // 2. bilinear blend of the four surrounding cells' flow vectors. Vanilla
   //    8-direction fields have ~5.5% mean path error and read as jitter and
   //    corner-hugging; blending is the cheap fix.
+  return bilinear(world, px, py, world.dist, world.flowX, world.flowY);
+}
+
+function bilinear(world, px, py, dist, fx, fy) {
   const inv = 1 / WORLD.CELL;
   const gx = px * inv - 0.5;
   const gy = py * inv - 0.5;
@@ -192,9 +284,6 @@ export function flowSample(world, id, goalX, goalY) {
   if (x0 < 0) x0 = 0; else if (x0 > N - 2) x0 = N - 2;
   if (y0 < 0) y0 = 0; else if (y0 > N - 2) y0 = N - 2;
 
-  const fx = world.flowX;
-  const fy = world.flowY;
-  const dist = world.dist;
   let sx = 0, sy = 0, wsum = 0;
 
   for (let k = 0; k < 4; k++) {

@@ -24,13 +24,15 @@
 import {
   BRICK, INPUT, KNOCKBACK, SIM, WORLD, STAT, FLAG,
   TYPE, ST, TIER, EV, f60ToTicks, msToTicks, secToTicks,
+  STRIKEABLE, BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
 import { INP, PA } from './world.js';
+import { WK, weaponOf, fireWeapon, coneTick, beamTick } from './weapons.js';
 import { damage, hitStop, launchThrow, shockwave } from './combat.js';
 import { stealTokens } from './tokens.js';
 import { stat, hasFlag } from './stats.js';
-import { kitOf, ABILITY, BASIC } from './chassis.js';
+import { kitOf, ABILITY } from './chassis.js';
 import { castSignature } from './signatures.js';
 
 const BUF_ATTACK = msToTicks(INPUT.BUFFER_MS.attack);
@@ -54,6 +56,7 @@ export function heroUpdate(world, p) {
   if (world.pAction[p] === PA.DEAD) { world.vx[id] = 0; world.vy[id] = 0; return; }
 
   const K = kitOf(world, p);
+  const W = weaponOf(world, p);
   const o = p * INP.STRIDE;
   const inp = world.input;
   let mx = inp[o + INP.MOVE_X];
@@ -113,10 +116,13 @@ export function heroUpdate(world, p) {
     return;
   }
 
-  // ---- BEAM: held, not tapped. The whole chassis is this branch. ----
-  if (K.basic === BASIC.BEAM && inp[o + INP.ATTACK_HELD] > 0) {
+  // ---- HELD weapons (the lance, the torch): fire while the button is down ----
+  // ⚠️ This used to read `K.basic === BASIC.BEAM` — a CHASSIS test. The weapon
+  // owns the left mouse button now, so a BRICK with a torch works and a BEAM with
+  // fists works, which is the entire point of splitting the axis.
+  if ((W.kind === WK.BEAM || W.kind === WK.CONE) && inp[o + INP.ATTACK_HELD] > 0) {
     world.pAction[p] = PA.BEAM;
-    world.pActionT[p] = f60ToTicks(K.beam.windupF60);
+    world.pActionT[p] = f60ToTicks(W.windupF60 || 0);
     world.pBeamT[p] = 0;
     return;
   }
@@ -148,8 +154,28 @@ export function heroUpdate(world, p) {
         world.facing[id] = turn(world.facing[id],
           atan2Brad(world.py[t] - world.py[id], world.px[t] - world.px[id]));
       }
+      // ⚑ RANGED weapons have no combo and no windup — the shot IS the beat, and
+      // the whole feel of a gun is that it happens on the click. All the timing
+      // lives in the recovery afterwards.
+      if (W.kind === WK.HITSCAN || W.kind === WK.SPREAD || W.kind === WK.LOB) {
+        fireWeapon(world, p, id, W);
+        world.pAction[p] = PA.RECOVER;
+        world.pActionT[p] = phase(W.fireF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+        return;
+      }
+      // ⚠️ A HELD weapon that gets a TAP still has to do something. The lance and
+      // the torch have no combo, so this line read `W.combo[...]` on undefined and
+      // threw — a hard crash the instant anyone clicked instead of held. Start the
+      // held fire; it stops itself on the next tick when the button is already up.
+      if (!W.combo) {
+        world.pAction[p] = PA.BEAM;
+        world.pActionT[p] = f60ToTicks(W.windupF60 || 0);
+        world.pBeamT[p] = 0;
+        return;
+      }
       world.pAction[p] = PA.WINDUP;
-      world.pActionT[p] = phase(K.combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+      world.pCombo[p] %= W.combo.length;
+      world.pActionT[p] = phase(W.combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
       return;
     }
   }
@@ -215,7 +241,9 @@ function startAbility(world, p, id, K) {
 
 function advanceAction(world, p, id, want, K) {
   const act = world.pAction[p];
-  const step = K.combo[world.pCombo[p]];
+  const W = weaponOf(world, p);
+  const combo = W.combo || K.combo;
+  const step = combo[world.pCombo[p] % combo.length];
 
   if (act === PA.SIG) {
     world.vx[id] = 0;
@@ -228,11 +256,15 @@ function advanceAction(world, p, id, want, K) {
   if (act === PA.BEAM) {
     const o2 = p * INP.STRIDE;
     world.facing[id] = turn(world.facing[id], want, 2400);
-    world.vx[id] = 0;
-    world.vy[id] = 0;
+    // ⚑ The LANCE roots you — that is its whole trade. The TORCH does not: it is
+    // short-ranged, so standing still with it is already a death sentence.
+    const walk = W.kind === WK.CONE ? moveSpeed(world, p, K) * 0.45 : 0;
+    const oi = p * INP.STRIDE;
+    world.vx[id] = world.input[oi + INP.MOVE_X] * walk;
+    world.vy[id] = world.input[oi + INP.MOVE_Y] * walk;
     if (world.pActionT[p] > 0) { world.pActionT[p]--; return; }   // spin-up
-    world.pBeamT[p]++;
-    if ((world.pBeamT[p] % K.beam.tickEvery) === 0) beamHits(world, p, id, K);
+    if (W.kind === WK.CONE) coneTick(world, p, id, W);
+    else beamTick(world, p, id, W);
     if (world.input[o2 + INP.ATTACK_HELD] <= 0) {
       world.pAction[p] = PA.FREE;
       world.pBeamT[p] = 0;
@@ -292,7 +324,7 @@ function advanceAction(world, p, id, want, K) {
     if (--world.pActionT[p] > 0) return;
     world.pAction[p] = PA.ACTIVE;
     world.pActionT[p] = phase(step.activeF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
-    swing(world, p, id, step, K);
+    swing(world, p, id, step, K, W);
     return;
   }
   if (act === PA.ACTIVE) {
@@ -312,17 +344,30 @@ function advanceAction(world, p, id, want, K) {
         return;
       }
     }
-    if (world.pBufAttack[p] > 0 && world.pCombo[p] < K.combo.length - 1) {
+    // ⚠️ COMBO CONTINUATION IS A SECOND ENTRY POINT INTO THE ATTACK, and it
+    // bypassed heroUpdate's weapon branch entirely: a gun fired once on the first
+    // click and every click after that came out of here as a MELEE swing. Traced
+    // it as RECOVER → WINDUP → ACTIVE on a hitscan weapon; measured one shot in
+    // six hundred ticks. Anything that can start an attack has to ask the weapon.
+    if (world.pBufAttack[p] > 0 && !W.combo) {
+      world.pBufAttack[p] = 0;
+      if (W.kind === WK.HITSCAN || W.kind === WK.SPREAD || W.kind === WK.LOB) {
+        fireWeapon(world, p, id, W);
+        world.pActionT[p] = phase(W.fireF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+        return;
+      }
+    }
+    if (world.pBufAttack[p] > 0 && W.combo && world.pCombo[p] < combo.length - 1) {
       world.pBufAttack[p] = 0;
       world.pCombo[p]++;
       world.pComboT[p] = COMBO_WINDOW;
       world.pAction[p] = PA.WINDUP;
-      world.pActionT[p] = phase(K.combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
+      world.pActionT[p] = phase(combo[world.pCombo[p]].windupF60, stat(world, p, STAT.ATTACK_SPEED_MUL));
       return;
     }
     if (--world.pActionT[p] > 0) return;
     world.pAction[p] = PA.FREE;
-    world.pCombo[p] = (world.pCombo[p] + 1) % K.combo.length;
+    world.pCombo[p] = (world.pCombo[p] + 1) % combo.length;
     world.pComboT[p] = COMBO_WINDOW;
     return;
   }
@@ -363,13 +408,17 @@ function advanceAction(world, p, id, want, K) {
   }
 }
 
-function swing(world, p, id, step, K) {
+// ⚠️ Reach, arc and knockback come from the WEAPON now, not the chassis. The
+// chassis still owns everything about WHO is swinging — backstab, speed-damage,
+// grabs — so a STALKER with fists still gets ×4 from behind, across a 200° arc.
+function swing(world, p, id, step, K, W) {
+  const combo = W.combo || K.combo;
   const reachMul = stat(world, p, STAT.REACH_MUL);
-  const reach = K.reach * step.reachMul * reachMul * SIM.BW + WORLD.AGENT_R;
-  const half = degToBrad(K.arc * step.arcMul * stat(world, p, STAT.ARC_MUL) * 0.5);
+  const reach = W.reach * step.reachMul * reachMul * SIM.BW + WORLD.AGENT_R;
+  const half = degToBrad(W.arc * step.arcMul * stat(world, p, STAT.ARC_MUL) * 0.5);
   const face = world.facing[id];
   const r2 = reach * reach;
-  const last = K.combo.length - 1;
+  const last = combo.length - 1;
   const finisher = world.pCombo[p] === last;
 
   let dmg = step.dmg * stat(world, p, STAT.DAMAGE_MUL);
@@ -380,8 +429,9 @@ function swing(world, p, id, step, K) {
   }
   dmg = Math.round(dmg);
 
-  let kb = step.kb;
+  let kb = step.kb || W.kb;
   if (finisher && hasFlag(world, p, FLAG.LAUNCH_ON_FINISH)) kb = 'launcher';
+
 
   world.emit(EV.SWING, world.px[id], world.py[id], face, dmg, id);
 
@@ -406,7 +456,7 @@ function swing(world, p, id, step, K) {
         const j = world.cellItems[k];
         if (j === id || !world.alive[j]) continue;
         const ty = world.type[j];
-        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (!STRIKEABLE[ty]) continue;
         if (world.state[j] === ST.GRABBED) continue;
         const dx = world.px[j] - world.px[id];
         const dy = world.py[j] - world.py[id];
@@ -427,13 +477,28 @@ function swing(world, p, id, step, K) {
           if (arel < frontCone) world.emit(EV.BACKSTAB, world.px[j], world.py[j], ang, d, j);
         }
 
-        const dead = damage(world, j, d, world.px[id], world.py[id], kb, step.hitstop, finisher, p);
+        const dead = damage(world, j, d, world.px[id], world.py[id], kb, step.hitstop || W.hitstop, finisher, p);
         world.pDamageDealt[p] += d;
-        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+        if (dead && BODY[ty]) world.pKills[p]++;
         else if (!dead) hitStop(world, 'crowdChip', id, j, 1);
         hits++;
       }
     }
+  }
+  // ⚑ THE BLADE carries you through the cut — the melee answer to being
+  // surrounded that is not "swing wider": you end the swing somewhere else.
+  //
+  // ⚠️ AFTER the hit scan, not before. Moving first left the scan centred on
+  // `agentCell[id]` — the cell from the TOP of the tick — while the distance
+  // tests used the new position, so the search window was offset from the player
+  // by up to a body width and quietly dropped targets on the far side. Blade
+  // measured 17 kills where fists got 326, and no amount of widening its arc
+  // fixed it because the arc was never the problem.
+  if (W.lunge) {
+    const d = W.lunge * (finisher ? 1.6 : 1);
+    const nx = world.px[id] + cos(face) * d;
+    const ny = world.py[id] + sin(face) * d;
+    if (!world.solidAt(nx, ny)) { world.px[id] = nx; world.py[id] = ny; }
   }
   if (finisher && hasFlag(world, p, FLAG.SHOCKWAVE)) {
     shockwave(world, world.px[id], world.py[id], 4.2 * SIM.BW, dmg * 0.6, p);
@@ -441,54 +506,6 @@ function swing(world, p, id, step, K) {
   if (hits === 0) world.emit(EV.HIT, world.px[id], world.py[id], face, 0, -1);
 }
 
-// ⚑ BEAM. A narrow cone out to nine body-widths, damaging every tick it is held.
-// The lane it cuts is the chassis's whole identity, so the cone is TIGHT — widen
-// it and BEAM becomes a worse BRICK that can't move.
-function beamHits(world, p, id, K) {
-  const reach = K.reach * stat(world, p, STAT.REACH_MUL) * SIM.BW;
-  const half = degToBrad(K.arc * stat(world, p, STAT.ARC_MUL) * 0.5);
-  const face = world.facing[id];
-  const r2 = reach * reach;
-  const dmg = Math.max(1, Math.round(
-    K.beam.dps * (K.beam.tickEvery / SIM.TICK_HZ) * stat(world, p, STAT.DAMAGE_MUL)));
-
-  world.emit(EV.BEAM, world.px[id], world.py[id], face, reach, id);
-
-  const N = world.hashW;
-  const span = Math.ceil(reach / WORLD.HASH_CELL) + 1;
-  const c = world.agentCell[id];
-  if (c < 0) return;
-  const cx = c % N;
-  const cy = (c / N) | 0;
-  for (let oy = -span; oy <= span; oy++) {
-    const ay = cy + oy;
-    if (ay < 0 || ay >= N) continue;
-    for (let ox = -span; ox <= span; ox++) {
-      const axc = cx + ox;
-      if (axc < 0 || axc >= N) continue;
-      const nc = ay * N + axc;
-      for (let k = world.cellStart[nc]; k < world.cellStart[nc + 1]; k++) {
-        const j = world.cellItems[k];
-        if (j === id || !world.alive[j]) continue;
-        const ty = world.type[j];
-        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
-        const dx = world.px[j] - world.px[id];
-        const dy = world.py[j] - world.py[id];
-        if (dx * dx + dy * dy > r2) continue;
-        const off = bradDelta(atan2Brad(dy, dx), face);
-        if ((off < 0 ? -off : off) > half) continue;
-        const dead = damage(world, j, dmg, world.px[id], world.py[id], 'jab', 'crowdChip', false, p);
-        world.pDamageDealt[p] += dmg;
-        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
-      }
-    }
-  }
-}
-
-// ⚑ WARDEN. A barrier is a real hole in the walkable grid, not a damage field —
-// it stamps the cost grid solid and the flow field rebuilds around it, which is
-// what "turns terrain into a weapon" actually means. Three at a time; the oldest
-// is recycled so the player never has to think about inventory.
 function dropBarrier(world, p, id, K) {
   const B = K.barrier;
   const f = world.facing[id];
@@ -589,14 +606,14 @@ function chargeHits(world, p, id, K) {
         const j = world.cellItems[k];
         if (!world.alive[j]) continue;
         const ty = world.type[j];
-        if (ty !== TYPE.HOLLOW && ty !== TYPE.RELAY) continue;
+        if (!STRIKEABLE[ty]) continue;
         if (world.state[j] === ST.GRABBED || world.hitT[j] > 3) continue;
         const dx = world.px[j] - world.px[id];
         const dy = world.py[j] - world.py[id];
         if (dx * dx + dy * dy > r2) continue;
         const dead = damage(world, j, dmg, world.px[id], world.py[id], 'heavy', 'heavy', false, p);
         world.pDamageDealt[p] += dmg;
-        if (dead && ty === TYPE.HOLLOW) world.pKills[p]++;
+        if (dead && BODY[ty]) world.pKills[p]++;
       }
     }
   }

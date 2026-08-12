@@ -319,8 +319,18 @@ export const BRICK = {
 };
 
 // ---------- ENTITY TYPES / STATES (ids, not strings — they live in Uint8Arrays) ----------
-export const TYPE = { NONE:0, PLAYER:1, HOLLOW:2, RELAY:3, BARRIER:4 };
+export const TYPE = { NONE:0, PLAYER:1, HOLLOW:2, RELAY:3, BARRIER:4,
+  CIVILIAN:5, SHELTER:6, CACHE:7, TURNED:8 };
 export const TIER = { A:0, B:1, C:2, DEAD:3 };
+
+// ⚠️ Indexed by TYPE, and the reason these exist is a real bug: every hit test in
+// M1-M3 was written as `type !== HOLLOW && type !== RELAY`, so the moment M4 added
+// a TURNED hero the player's swings passed straight through it — 900 hp, zero
+// damage taken, and the fight was unwinnable. Any new hittable type is one entry
+// in a table here, not a hunt through nine call sites.
+//                                     NONE PLR HOLL RELAY BARR CIV SHEL CACHE TURNED
+export const STRIKEABLE = new Uint8Array([0,  0,  1,   1,    0,   0,   0,   0,    1]);
+export const BODY       = new Uint8Array([0,  0,  1,   0,    0,   0,   0,   0,    1]);
 export const ST = {
   IDLE:0, SEEK:1, LOITER:2, APPROACH:3, WINDUP:4, ACTIVE:5, RECOVER:6,
   HITSTUN:7, GRABBED:8, THROWN:9, TUMBLE:10, DEAD:11,
@@ -480,6 +490,11 @@ export const EV = {
   // M3
   SIGNATURE:22, FREEZE:23, SHATTER:24, ROOT:25, WELL:26, FIRE:27,
   BEAM:28, BLINK:29, LEAP:30, BARRIER:31, BACKSTAB:32,
+  // M4
+  RESCUED:33, CACHE_TAKEN:34, WAVE:35, TURNED_SWING:36, CIV_DOWN:37, SHELTER_HIT:38,
+  MISSION_FAILED:39,
+  // M5 weapons
+  SHOT:40, TRACER:41, SHELL:42, BLAST:43, FLAME:44,
 };
 export const EV_CAP = 512;      // records per tick; overflow is dropped, never grown
 export const EV_STRIDE = 6;     // type, x, y, dirBrad, magnitude, subject

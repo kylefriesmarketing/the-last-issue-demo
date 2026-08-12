@@ -16,6 +16,10 @@ const RELAX = 0.42;      // 0.3-0.5 per the bible; 0.42 reads as a crowd rather 
 const ITERS = 2;
 const MAX_DISP = 0.30;   // world units of push per agent per tick — caps the pile's energy
 
+// Indexed by TYPE: 1 = an immovable fixture. NONE PLAYER HOLLOW RELAY BARRIER
+// CIVILIAN SHELTER CACHE TURNED
+const FIXTURE = new Uint8Array([0, 0, 0, 1, 1, 0, 1, 1, 0]);
+
 export function separate(world) {
   const px = world.px;
   const py = world.py;
@@ -108,11 +112,16 @@ function resolve(world, i, j, minD, minD2, px, py, type, state, alive, tier) {
   // a leaping or hovering hero is OVER the crowd — no contact in either direction
   if (iIsPlayer && world.pAirborne[i]) return 1;
   if (jIsPlayer && world.pAirborne[j]) return 1;
-  const iBarrier = type[i] === TYPE.BARRIER;
-  const jBarrier = type[j] === TYPE.BARRIER;
+  // ⚠️ Fixtures (barriers, relays, shelters, caches) are TERRAIN, not bodies.
+  // Left movable, separation walks a WARDEN barrier off the cost-grid stamp it
+  // owns and the arena fills with invisible walls — that bug cost an hour. The
+  // M4 objective props inherit the same rule for the same reason: a shelter that
+  // drifts is a door that moves.
+  const iBarrier = FIXTURE[type[i]] === 1;
+  const jBarrier = FIXTURE[type[j]] === 1;
   let wi = 0.5, wj = 0.5;
   if (iBarrier && jBarrier) return 1;
-  if (iBarrier) { wi = 0; wj = 1; }        // a barrier is terrain, not a body
+  if (iBarrier) { wi = 0; wj = 1; }
   else if (jBarrier) { wi = 1; wj = 0; }
   else if (iIsPlayer && !jIsPlayer) { wi = 0; wj = 1; }
   else if (jIsPlayer && !iIsPlayer) { wi = 1; wj = 0; }
