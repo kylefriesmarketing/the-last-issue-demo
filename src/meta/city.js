@@ -25,23 +25,23 @@ import { CITY } from '../sim/tuning.js';
 // ⚑ §7.1. Nine districts, each a real place with a name that means something in
 // dialogue. Adjacency is the relay network: infection travels along these edges.
 export const DISTRICTS = [
-  { key: 'spine', name: 'THE SPINE', sub: 'downtown · the Vanguard Spire',
+  { key: 'spine', name: 'THE SPINE', short: 'THE SPINE', sub: 'downtown · the Vanguard Spire',
     x: 0.50, y: 0.26, map: 'plaza', adj: [1, 3, 7] },
-  { key: 'harborworks', name: 'HARBORWORKS', sub: 'the docks, and the fire',
+  { key: 'harborworks', name: 'HARBORWORKS', short: 'HARBORWORKS', sub: 'the docks, and the fire',
     x: 0.22, y: 0.38, map: 'yards', adj: [0, 2, 6] },
-  { key: 'ashgrove', name: 'ASHGROVE', sub: 'suburbs. Nobody left the lights on.',
+  { key: 'ashgrove', name: 'ASHGROVE', short: 'ASHGROVE', sub: 'suburbs. Nobody left the lights on.',
     x: 0.14, y: 0.66, map: 'rows', adj: [1, 6, 8] },
-  { key: 'stacks', name: 'THE STACKS', sub: 'the university',
+  { key: 'stacks', name: 'THE STACKS', short: 'THE STACKS', sub: 'the university',
     x: 0.76, y: 0.36, map: 'halls', adj: [0, 4, 7] },
-  { key: 'verona', name: 'LITTLE VERONA', sub: 'the market streets',
+  { key: 'verona', name: 'LITTLE VERONA', short: 'VERONA', sub: 'the market streets',
     x: 0.84, y: 0.62, map: 'rows', adj: [3, 5, 7] },
-  { key: 'meridian', name: 'MERIDIAN GENERAL', sub: 'the hospital',
+  { key: 'meridian', name: 'MERIDIAN GENERAL', short: 'MERIDIAN', sub: 'the hospital',
     x: 0.68, y: 0.84, map: 'halls', adj: [4, 8] },
-  { key: 'foundry', name: 'FOUNDRY ROW', sub: 'where you started',
+  { key: 'foundry', name: 'FOUNDRY ROW', short: 'FOUNDRY ROW', sub: 'where you started',
     x: 0.34, y: 0.52, map: 'plaza', adj: [1, 2, 7] },
-  { key: 'kestrel', name: 'KESTREL HEIGHTS', sub: 'the money',
+  { key: 'kestrel', name: 'KESTREL HEIGHTS', short: 'KESTREL', sub: 'the money',
     x: 0.56, y: 0.50, map: 'yards', adj: [0, 3, 4, 6] },
-  { key: 'undercity', name: 'THE UNDERCITY', sub: 'transit, and everyone who sheltered there',
+  { key: 'undercity', name: 'THE UNDERCITY', short: 'UNDERCITY', sub: 'transit, and everyone who sheltered there',
     x: 0.40, y: 0.82, map: 'tunnels', adj: [2, 5] },
 ];
 

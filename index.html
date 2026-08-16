@@ -140,16 +140,30 @@
   }
   #mapclock { font-size: 11.5px; letter-spacing: 2px; opacity: .72; margin-top: 6px; }
   #maplights { color: var(--accent); letter-spacing: 3px; font-size: 15px; margin-top: 4px; }
-  #mapwrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; justify-content: center; }
-  #mapsvg { width: min(58vw, 720px); height: min(52vh, 520px); }
+  #mapwrap { display: flex; gap: 20px; align-items: center; flex-wrap: wrap; justify-content: center; }
+  /* ⚠️ SQUARE, and that is load-bearing. The viewBox is 0 0 100 100, so a wide
+     element letterboxes it: at 720x374 the whole map was drawn inside a 374px
+     square with half the element empty, cramming the nodes while the labels
+     stayed full size. aspect-ratio pins the element to the coordinate system. */
+  /* the vh term keeps the whole screen (header + board + log + Roost button)
+     inside one viewport — at 560px the page scrolled on a 720px window */
+  #mapsvg { width: min(52vw, 560px, 60vh); aspect-ratio: 1; height: auto; }
   .mnode { cursor: pointer; }
   .mnode circle { transition: r .12s ease, stroke .12s ease; }
-  .mnode:hover circle.hit { stroke: var(--accent); stroke-width: 2.5; }
-  .mnode.here circle.hit { stroke: var(--accent); stroke-width: 2.5; }
+  .mnode:hover circle.hit { stroke: var(--accent); stroke-width: 1.1; }
+  .mnode.here circle.hit { stroke: var(--accent); stroke-width: 1.1; }
   .mnode.lost { cursor: not-allowed; opacity: .34; }
-  .mnode text { font-size: 9.5px; letter-spacing: 1.4px; fill: #cfd6e6; pointer-events: none; }
-  .medge { stroke: #39405a; stroke-width: 1.5; }
-  .medge.hot { stroke: #7a2f4a; stroke-width: 2.5; }
+  /* ⚠️ font-size inside a viewBox is in USER UNITS, not screen pixels. This said
+     9.5px, which is 9.5% of the map's height — labels three times the width of a
+     district, five pairs of them physically overlapping. 2.4 units it is, with a
+     dark outline via paint-order so a name stays readable across a relay line. */
+  .mnode text {
+    font-size: 2.4px; letter-spacing: 0.18px; fill: #cfd6e6; pointer-events: none;
+    paint-order: stroke; stroke: #0a0c12; stroke-width: 0.9px; stroke-linejoin: round;
+  }
+  .mnode.here text { fill: var(--accent); }
+  .medge { stroke: #39405a; stroke-width: 0.45; }
+  .medge.hot { stroke: #7a2f4a; stroke-width: 0.8; }
   #mapside {
     width: 330px; background: #161a25; border: 1px solid #313850; border-radius: 5px;
     padding: 18px 18px 20px;

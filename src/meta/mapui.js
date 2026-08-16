@@ -141,11 +141,15 @@ export class MapUI {
       const cls = `mnode${lost ? ' lost' : ''}${i === s.at ? ' here' : ''}`;
       const fill = NODE_FILL[Math.min(NODE_FILL.length - 1, s.infection[i])];
       const purged = s.relaysDown.indexOf(i) >= 0;
+      // ⚠️ Every number here is in USER UNITS (the viewBox is 100 wide), not
+      // pixels. Strokes of 1 and 2.5 were tuned by eye against a LETTERBOXED
+      // element and came out 5-14px thick once the box was squared up. The label
+      // uses the SHORT name — "MERIDIAN GENERAL" spanned a third of the board.
       svg += `<g class="${cls}" data-i="${i}">` +
-        `<circle class="hit" cx="${cx}" cy="${cy}" r="5.4" fill="${fill}" stroke="#5b6478" stroke-width="1"/>` +
-        (purged ? `<circle cx="${cx}" cy="${cy}" r="2.1" fill="#8fd6a0"/>` : '') +
-        (i === s.at ? `<circle cx="${cx}" cy="${cy}" r="7.6" fill="none" stroke="#ffcf5c" stroke-width="0.7" opacity="0.7"/>` : '') +
-        `<text x="${cx}" y="${cy + 10.5}" text-anchor="middle">${d.name}</text>` +
+        `<circle class="hit" cx="${cx}" cy="${cy}" r="4.6" fill="${fill}" stroke="#5b6478" stroke-width="0.6"/>` +
+        (purged ? `<circle cx="${cx}" cy="${cy}" r="1.8" fill="#8fd6a0"/>` : '') +
+        (i === s.at ? `<circle cx="${cx}" cy="${cy}" r="6.6" fill="none" stroke="#ffcf5c" stroke-width="0.5" opacity="0.75"/>` : '') +
+        `<text x="${cx}" y="${cy + 8.2}" text-anchor="middle">${d.short || d.name}</text>` +
         '</g>';
     }
     this.svg.innerHTML = svg;
