@@ -11,7 +11,7 @@ import { SIM, DT, ENCOUNTER } from './sim/tuning.js';
 import { createGame, setInput } from './sim/game.js';
 import { step } from './sim/step.js';
 import { arenaStart, startY } from './sim/arena.js';
-import { seedCrowd } from './sim/spawn.js';
+import { seedCrowd, seedCrowdMixed } from './sim/spawn.js';
 import { swingingCount } from './sim/tokens.js';
 import { PA } from './sim/world.js';
 import { Renderer } from './view/render.js';
@@ -180,8 +180,9 @@ function newWorld(mapKey, objective) {
   applyCarry(w, 0, carry, recomputeStats);
   const s = arenaStart(w, w.mapKey);
   // a starting crowd, so the first thing you see is a horde rather than an
-  // empty plaza filling up over twenty seconds
-  seedCrowd(w, 260, s, startY, 11, 34);
+  // empty plaza filling up over twenty seconds — rolled with the MISSION's
+  // composition, so a night-4 board opens with its specials already in it
+  seedCrowdMixed(w, 260, s, startY, 11, 34);
   w.copyStateToPrev();
   return w;
 }

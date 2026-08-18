@@ -128,6 +128,8 @@ export function spawnHollow(world, x, y) {
 }
 
 // Test / demo helper: drop N hollows in a ring immediately, no director.
+// ⚠️ PURE HOLLOWS ON PURPOSE — the M1 feel tests and every determinism baseline
+// stand on this. The GAME seeds through seedCrowdMixed below.
 export function seedCrowd(world, n, cx, cy, rMin, rMax) {
   let made = 0;
   for (let i = 0; i < n * 8 && made < n; i++) {
@@ -138,6 +140,26 @@ export function seedCrowd(world, n, cx, cy, rMin, rMax) {
     if (x < 2 || y < 2 || x > WORLD.SIZE - 2 || y > WORLD.SIZE - 2) continue;
     if (world.solidAt(x, y)) continue;
     if (spawnHollow(world, x, y) >= 0) made++;
+  }
+  return made;
+}
+
+// The game's opening crowd. Same ring, but every body rolls the mission's
+// composition. ⚠️ Found on a live check, not in a test: the director only mixes
+// in specials as it REPLACES losses, and main.js seeded the opening 260 through
+// the pure helper above — so a mission-4 board opened 260/0/0/0/0 and stayed
+// that way until enough of it died. The ramp §6.1 describes was invisible for
+// the first minute of every mission.
+export function seedCrowdMixed(world, n, cx, cy, rMin, rMax) {
+  let made = 0;
+  for (let i = 0; i < n * 8 && made < n; i++) {
+    const ang = (rngNext(world.simRng) * 65535) | 0;
+    const r = rMin + rngNext(world.simRng) * (rMax - rMin);
+    const x = cx + cos(ang) * r;
+    const y = cy + sin(ang) * r;
+    if (x < 2 || y < 2 || x > WORLD.SIZE - 2 || y > WORLD.SIZE - 2) continue;
+    if (world.solidAt(x, y)) continue;
+    if (spawnFodder(world, x, y, pickArch(world)) >= 0) made++;
   }
   return made;
 }
