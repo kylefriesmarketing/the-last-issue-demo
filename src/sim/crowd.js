@@ -14,13 +14,15 @@
 
 import {
   ENCOUNTER, TOKENS, SIM, WORLD, TIER, TYPE, ST, EV, AGGRO, FLAG, LOD,
-  f60ToTicks, secToTicks, TELEGRAPH_F60,
+  ARCH, ARCH_SPEED, ENEMY, f60ToTicks, secToTicks, TELEGRAPH_F60,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, bradTurnToward } from './lut.js';
 import { flowSample, agentNoise } from './flow.js';
 import { tryLaunch, endAttack } from './tokens.js';
 import { hollowSwing, updateThrown, killAgent } from './combat.js';
-import { rngRange } from './rng.js';
+import { rngRange, rngNext } from './rng.js';
+import { spawnFodder } from './spawn.js';
+import { wakeAround } from './run.js';
 import { hasFlag } from './stats.js';
 
 const WINDUP_TICKS = f60ToTicks(TELEGRAPH_F60.crowdMelee);      // 7
@@ -76,6 +78,19 @@ export function crowdUpdate(world, playerId) {
     }
     if (world.cd[i] > 0) world.cd[i]--;
 
+    // ⚑ CLINGER, attached: ride the hero. Position is glued each tick (the hero
+    // moves, the pin comes along), and everything else about the pin — the slow,
+    // the shake-off — lives on the PLAYER side in hero.js. Detach conditions are
+    // there too; this branch only keeps the body where the teeth are.
+    if (st === ST.CLING) {
+      const ca = world.clingAng[i];
+      world.px[i] = px + cos(ca) * CLING_DIST;
+      world.py[i] = py + sin(ca) * CLING_DIST;
+      world.vx[i] = 0; world.vy[i] = 0;
+      world.facing[i] = (ca + 32768) & 0xffff;
+      continue;
+    }
+
     const dx = px - world.px[i];
     const dy = py - world.py[i];
     const d2 = dx * dx + dy * dy;
@@ -83,6 +98,15 @@ export function crowdUpdate(world, playerId) {
     if (!world.awake[i]) {
       if (scent || d2 <= aggro2) world.awake[i] = 1;
       else { world.vx[i] = 0; world.vy[i] = 0; continue; }
+    }
+
+    // ⚑ CHORUS-CALLER: never closes, never swings. It kites at the edge of the
+    // loiter ring and SCREAMS on a timer — a wave arrives, and the room wakes.
+    // §6.1 calls it the one fodder unit with kill-on-sight priority, and the way
+    // to earn that label is to make ignoring it measurably expensive.
+    if (world.arch[i] === ARCH.CHORUS) {
+      chorusUpdate(world, i, playerId, dx, dy, d2, dt);
+      continue;
     }
 
     const d = Math.sqrt(d2);
@@ -141,9 +165,22 @@ export function crowdUpdate(world, playerId) {
 
       if (d <= attackR + WORLD.AGENT_R + WORLD.PLAYER_R + 0.25 &&
           world.cd[i] === 0 && tryLaunch(world, i, TYPE.HOLLOW, swingVariant(i))) {
-        world.state[i] = ST.WINDUP;
-        world.stT[i] = WINDUP_TICKS;
-        world.emit(EV.SWING, world.px[i], world.py[i], toPlayer, 1, i);
+        // ⚑ CLINGER: its "attack" is the pin. Gated on the SAME token machinery
+        // as a swing — that is what bounds simultaneous pins to the grid budget
+        // instead of letting ten of them dogpile the first mistake.
+        if (world.arch[i] === ARCH.CLINGER && !world.pAirborne[playerId] &&
+            world.pPins[playerId] < 3) {
+          releaseAllTokens(world, i);
+          world.state[i] = ST.CLING;
+          world.clingAng[i] = (toPlayer + 32768) & 0xffff;   // hang where it bit
+          // pPins is recomputed from ST.CLING in tokenUpdate — no increment here,
+          // for the same reason the token pools are counted, not maintained
+          world.emit(EV.CLING, world.px[i], world.py[i], toPlayer, 1, i);
+        } else {
+          world.state[i] = ST.WINDUP;
+          world.stT[i] = WINDUP_TICKS;
+          world.emit(EV.SWING, world.px[i], world.py[i], toPlayer, 1, i);
+        }
       }
       world.facing[i] = bradTurnToward(world.facing[i], toPlayer, TURN_RATE);
       continue;
@@ -230,13 +267,58 @@ function siege(world, i, dt) {
   return true;
 }
 
+const CLING_DIST = WORLD.PLAYER_R + WORLD.AGENT_R * 0.55;
+const CHORUS_NEAR = 7;              // closer than this, it backs away
+const CHORUS_FAR = 11;              // farther than this, it creeps in
+const SCREAM_RANGE = 15;            // it only screams when you can hear it coming
+
+function releaseAllTokens(world, i) {
+  world.gridUsed -= world.gridTok[i];
+  world.atkUsed -= world.atkTok[i];
+  world.gridTok[i] = 0;
+  world.atkTok[i] = 0;
+  world.tokHold[i] = 0;
+}
+
+function chorusUpdate(world, i, playerId, dx, dy, d2, dt) {
+  const d = Math.sqrt(d2) || 1;
+  world.facing[i] = atan2Brad(dy, dx);
+
+  if (d < CHORUS_NEAR) moveDir(world, i, -dx / d, -dy / d, 1, dt);
+  else if (d > CHORUS_FAR) steerFlow(world, i, world.px[playerId], world.py[playerId], 0.8);
+  else {
+    // strafe: hold the band, keep moving, stay annoying to hit
+    const s = ((i & 1) ? 1 : -1) * 0.7;
+    moveDir(world, i, -dy / d * s, dx / d * s, 1, dt);
+  }
+
+  if (world.cd[i] === 0 && d < SCREAM_RANGE) {
+    world.cd[i] = secToTicks(ENEMY.chorus.summonCd);
+    world.emit(EV.SCREAM, world.px[i], world.py[i], world.facing[i], ENEMY.chorus.summonCount, i);
+    // the scream is a real summon, not a mood: a wave spawns in a ring around
+    // the CALLER, and the whole room turns its head
+    let made = 0;
+    for (let a = 0; a < 40 && made < ENEMY.chorus.summonCount; a++) {
+      const ang = (rngNext(world.simRng) * 65535) | 0;
+      const r = 4 + rngNext(world.simRng) * 5;
+      const x = world.px[i] + cos(ang) * r;
+      const y = world.py[i] + sin(ang) * r;
+      if (x < 2 || y < 2 || x > WORLD.SIZE - 2 || y > WORLD.SIZE - 2) continue;
+      if (world.solidAt(x, y)) continue;
+      const id = spawnFodder(world, x, y, ARCH.HOLLOW);
+      if (id >= 0) { world.awake[id] = 1; made++; }
+    }
+    wakeAround(world, world.px[i], world.py[i], 30);
+  }
+}
+
 function seekPoint(world, i, tx, ty, mul, dt) {
   let dx = tx - world.px[i];
   let dy = ty - world.py[i];
   const l = Math.sqrt(dx * dx + dy * dy);
   if (l < 0.02) { world.vx[i] = 0; world.vy[i] = 0; return; }
   dx /= l; dy /= l;
-  const speed = ENCOUNTER.HOLLOW_SPEED * world.gait[i] * mul;
+  const speed = ARCH_SPEED[world.arch[i]] * world.gait[i] * mul;
   const cap = l / dt;
   const s = speed < cap ? speed : cap;
   world.vx[i] = dx * s;
@@ -246,7 +328,7 @@ function seekPoint(world, i, tx, ty, mul, dt) {
 function moveDir(world, i, dx, dy, mul, dt) {
   const l = Math.sqrt(dx * dx + dy * dy);
   if (l < 1e-5) { world.vx[i] = 0; world.vy[i] = 0; return; }
-  const speed = ENCOUNTER.HOLLOW_SPEED * world.gait[i] * mul;
+  const speed = ARCH_SPEED[world.arch[i]] * world.gait[i] * mul;
   world.vx[i] = (dx / l) * speed;
   world.vy[i] = (dy / l) * speed;
 }

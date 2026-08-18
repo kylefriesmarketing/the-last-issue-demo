@@ -255,6 +255,14 @@ export const AUDIO = {
 // first numbers to move when combat feels mushy, and screen shake is #15 of 31.
 // ============================================================
 
+// ⚠️ Gas does not shove. The bloater cloud dealt its 1-damage ticks through the
+// normal damage() path, and the attached 'jab' knockback — 4 pushes a second,
+// always away from the cloud's centre — quietly ejected every hollow before the
+// damage mattered. Measured: 0 of 5 victims dead after a full 6-second cloud
+// that dealt them 30 points of nominal damage. A kill zone that functions as a
+// repellent. hitstun 1 stays: one staggered tick per hit reads as choking.
+KNOCKBACK.none = { base: 0, growth: 0, hitstun: 1 };
+
 export const DT = 1 / SIM.TICK_HZ;                       // 0.0333… s per sim tick
 export const secToTicks = (s) => Math.round(s * SIM.TICK_HZ);
 export const msToTicks  = (ms) => Math.round(ms * SIM.TICK_HZ / 1000);
@@ -331,9 +339,25 @@ export const TIER = { A:0, B:1, C:2, DEAD:3 };
 //                                     NONE PLR HOLL RELAY BARR CIV SHEL CACHE TURNED
 export const STRIKEABLE = new Uint8Array([0,  0,  1,   1,    0,   0,   0,   0,    1]);
 export const BODY       = new Uint8Array([0,  0,  1,   0,    0,   0,   0,   0,    1]);
+
+// ---------- M5: FODDER ARCHETYPES ----------
+// ⚑ §6.1: Smashers by the hundred, and a handful whose JOB is to change what you
+// are looking at. Indexed tables, because the hot loops read these per agent per
+// tick and an object lookup there is a hidden hash every 30Hz × 2000.
+export const ARCH = { HOLLOW:0, SPRINTER:1, BLOATER:2, CLINGER:3, CHORUS:4 };
+export const ARCH_ORDER = ['hollow', 'sprinter', 'bloater', 'clinger', 'chorus'];
+export const ARCH_HP    = new Int16Array([ENEMY.hollow.hp, ENEMY.sprinter.hp, ENEMY.bloater.hp, ENEMY.clinger.hp, ENEMY.chorus.hp]);
+export const ARCH_SPEED = new Float32Array([ENEMY.hollow.speed, ENEMY.sprinter.speed, ENEMY.bloater.speed, ENEMY.clinger.speed, ENEMY.chorus.speed]);
+export const ARCH_GRIDW = new Uint8Array([
+  TOKENS.WEIGHT.crowdMelee[0], TOKENS.WEIGHT.crowdMelee[0],
+  TOKENS.WEIGHT.crowdHeavy[0], TOKENS.WEIGHT.crowdHeavy[0], TOKENS.WEIGHT.ranged[0]]);
+export const ARCH_ATKW  = new Uint8Array([
+  TOKENS.WEIGHT.crowdMelee[1], TOKENS.WEIGHT.crowdMelee[1],
+  TOKENS.WEIGHT.crowdHeavy[1], TOKENS.WEIGHT.crowdHeavy[1], TOKENS.WEIGHT.ranged[1]]);
 export const ST = {
   IDLE:0, SEEK:1, LOITER:2, APPROACH:3, WINDUP:4, ACTIVE:5, RECOVER:6,
   HITSTUN:7, GRABBED:8, THROWN:9, TUMBLE:10, DEAD:11,
+  CLING:12,        // M5: a clinger attached to the hero — must be shaken
 };
 
 // ---------- M2: THE STAT BLOCK ----------
@@ -455,7 +479,7 @@ export const SIGNATURE_ORDER = ['arc', 'cryo', 'gravity', 'pyre', 'sonic', 'bram
 // Persistent areas — PYRE's fire, GRAVITY's well. Not entities: they have no
 // body, no separation and no tokens, so they live in their own small fixed arrays
 // and cost one loop over 48 slots.
-export const HZ = { CAP: 48, FIRE: 1, WELL: 2 };
+export const HZ = { CAP: 48, FIRE: 1, WELL: 2, CLOUD: 3 };
 
 // ---------- M3: ORIGINS ----------
 // ⚑ §3.4. "Near-worthless mechanically, enormous fictionally, one click." Each
@@ -495,6 +519,8 @@ export const EV = {
   MISSION_FAILED:39,
   // M5 weapons
   SHOT:40, TRACER:41, SHELL:42, BLAST:43, FLAME:44,
+  // M5 fodder
+  SCREAM:45, CLING:46, SHAKEOFF:47, CLOUD:48,
 };
 export const EV_CAP = 512;      // records per tick; overflow is dropped, never grown
 export const EV_STRIDE = 6;     // type, x, y, dirBrad, magnitude, subject

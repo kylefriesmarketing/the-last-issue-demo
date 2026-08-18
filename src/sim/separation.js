@@ -128,6 +128,10 @@ function resolve(world, i, j, minD, minD2, px, py, type, state, alive, tier) {
   // a thrown body is a projectile: it does not get shoved aside by what it hits
   else if (state[i] === ST.THROWN) { wi = 0; wj = 1; }
   else if (state[j] === ST.THROWN) { wi = 1; wj = 0; }
+  // an attached clinger is glued to the hero every tick — separation shoving it
+  // and the glue snapping it back reads as vibration
+  if (state[i] === ST.CLING) wi = 0;
+  if (state[j] === ST.CLING) wj = 0;
 
   let ox = nx * overlap;
   let oy = ny * overlap;

@@ -18,13 +18,14 @@
 // Brick/Bramble and Brick/Gravity play nothing alike.
 
 import {
-  SIGNATURE, SIGNATURE_ORDER, HZ, ST, EV, STAT, SIM, WORLD, secToTicks,
+  SIGNATURE, SIGNATURE_ORDER, HZ, ST, EV, STAT, SIM, WORLD, CORRUPTION, secToTicks,
   BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
 import { damage, applyKnockback, hitStop } from './combat.js';
 import { stat } from './stats.js';
 import { wakeAround } from './run.js';
+import { addCorruption } from './mutations.js';
 
 export function sigDef(world, p) {
   return SIGNATURE[SIGNATURE_ORDER[world.pSig[p]]];
@@ -192,6 +193,31 @@ function castPyre(world, p, px, py, f, def, mul) {
   lightFire(world, x, y, def.radius * SIM.BW, def.dps * mul, secToTicks(def.life), p);
 }
 
+// ⚑ BLOATER cloud (§6.1). Two effects, one per side of the fight:
+//   · players inside gain corruption at BLOATER_CLOUD_PER_SEC — the risk economy
+//     leaking into positioning, which is the whole point of the archetype
+//   · hollows inside take LIGHT damage. ⚠️ That half is a DEVIATION: the bible
+//     only specifies the corruption. But it also calls the cloud "area denial
+//     you can weaponize", and corruption-only denies area to exactly one actor —
+//     you. A thrown bloater bursting where it lands (see killAgent) plus a cloud
+//     that chews the crowd is what makes the sentence true.
+export function lightCloud(world, x, y, r, ttl) {
+  const h = allocHazard(world);
+  if (h < 0) return -1;
+  world.hzKind[h] = HZ.CLOUD;
+  world.hzX[h] = x;
+  world.hzY[h] = y;
+  world.hzR[h] = r;
+  world.hzTtl[h] = ttl;
+  world.hzDps[h] = CLOUD_HOLLOW_DPS;
+  world.hzOwner[h] = -1;
+  world.hzAge[h] = 0;
+  return h;
+}
+
+const CLOUD_HOLLOW_DPS = 6;
+const CLOUD_CORR_PER_TICK6 = CORRUPTION.BLOATER_CLOUD_PER_SEC * (6 / SIM.TICK_HZ);
+
 export function lightFire(world, x, y, r, dps, ttl, owner) {
   const h = allocHazard(world);
   if (h < 0) return -1;
@@ -320,6 +346,22 @@ export function hazardUpdate(world) {
           }
         }
       });
+    } else if (kind === HZ.CLOUD) {
+      if ((world.tick % 6) !== (h % 6)) continue;
+      const dmg = Math.max(1, Math.round(world.hzDps[h] * (6 / SIM.TICK_HZ)));
+      forEachHollowInRadius(world, x, y, r, (j) => {
+        if (world.arch[j] === 2) return;         // bloaters are immune to their own kind
+        const dead = damage(world, j, dmg, x, y, 'none', 'crowdChip', false, -1);
+        void dead;                               // no owner: cloud kills pay nobody
+      });
+      const r2c = r * r;
+      for (let p = 0; p < world.playerCount; p++) {
+        if (world.hp[p] <= 0) continue;
+        const dx = world.px[p] - x;
+        const dy = world.py[p] - y;
+        if (dx * dx + dy * dy > r2c) continue;
+        addCorruption(world, p, CLOUD_CORR_PER_TICK6);
+      }
     } else if (kind === HZ.WELL) {
       forEachHollowInRadius(world, x, y, r, (j) => {
         let nx = x - world.px[j];

@@ -50,10 +50,12 @@ export function stateHash(world) {
     h = mix(h, world.freezeTicks[i] | (world.hitstun[i] << 8) | (world.cd[i] << 16));
     h = mix(h, world.gridTok[i] | (world.atkTok[i] << 8) | (world.tokHold[i] << 16));
     h = mix(h, world.holder[i] + 1);
+    h = mix(h, world.arch[i] | (world.clingAng[i] << 8));
   }
 
   for (let p = 0; p < world.playerCount; p++) {
     h = mix(h, world.pAction[p] | (world.pCombo[p] << 8) | (world.pActionT[p] << 16));
+    h = mix(h, world.pPins[p] | (world.pShake[p] << 8) | (world.pWeapon[p] << 16));
     h = mix(h, world.pHeld[p] + 1);
     h = mix(h, world.pKills[p]);
     h = mix(h, world.pDamageDealt[p]);

@@ -14,7 +14,7 @@
 
 import {
   HITSTOP, KNOCKBACK, THROW, ENCOUNTER, BRICK, TOKENS, AGGRO,
-  TYPE, ST, EV, STAT, FLAG, msToTicks, f60ToTicks, SIM, WORLD,
+  TYPE, ST, EV, STAT, FLAG, ARCH, ENEMY, msToTicks, f60ToTicks, secToTicks, SIM, WORLD,
   STRIKEABLE, BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos } from './lut.js';
@@ -22,7 +22,7 @@ import { rngNext } from './rng.js';
 import { releaseTokens } from './tokens.js';
 import { stat, hasFlag } from './stats.js';
 import { wakeAround } from './run.js';
-import { shatter } from './signatures.js';
+import { shatter, lightCloud } from './signatures.js';
 import { PA } from './world.js';
 
 const PA_DEAD = PA.DEAD;
@@ -63,6 +63,15 @@ export function hitStop(world, eventKey, a, b, mul) {
 // ---------- knockback ----------
 
 export function applyKnockback(world, id, key, nx, ny, mul) {
+  // ⚑ An attached CLINGER clings THROUGH damage. If a stray chip hit shook it
+  // loose, the aura alone would make the archetype toothless — the only ways off
+  // are killing it, the four-press shake, or a traversal ability. The pin is the
+  // point.
+  if (world.state[id] === ST.CLING) {
+    const k0 = KNOCKBACK[key];
+    if (world.hitstun[id] < k0.hitstun) world.hitstun[id] = k0.hitstun;
+    return;
+  }
   const k = KNOCKBACK[key];
   const weight = world.type[id] === TYPE.PLAYER ? KNOCKBACK.WEIGHT.elite : KNOCKBACK.WEIGHT.crowd;
   const kb = (k.base + k.growth * (world.dmgAcc[id] / 100)) * (mul === undefined ? 1 : mul);
@@ -327,6 +336,14 @@ function shockwaveQuiet(world, x, y, radius, dmg, p) {
 }
 
 export function killAgent(world, id) {
+  // ⚑ BLOATER: it bursts WHERE IT DIES — and a thrown bloater dies where it
+  // LANDS, which is the §6.1 "area denial you can weaponize" line made literal:
+  // grab one, bowl it into a choke, and the cloud is yours to aim.
+  if (world.arch[id] === ARCH.BLOATER && world.type[id] === TYPE.HOLLOW) {
+    lightCloud(world, world.px[id], world.py[id], ENEMY.bloater.cloudRadius,
+      secToTicks(ENEMY.bloater.cloudSec));
+    world.emit(EV.CLOUD, world.px[id], world.py[id], 0, ENEMY.bloater.cloudRadius, id);
+  }
   releaseTokens(world, id);
   if (world.holder[id] >= 0) {
     const h = world.holder[id];

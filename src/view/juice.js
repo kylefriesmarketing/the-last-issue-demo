@@ -321,6 +321,47 @@ export function pumpEvents(world, juice, sfx, now, stampCorpse) {
       //   lobber    a shell you can watch, then a ring
       //   lance     a continuous line, not a burst
 
+      case EV.SCREAM: {
+        // kill-on-sight priority is earned by being IMPOSSIBLE to miss: two
+        // expanding rings, a word, and a real shake even off-centre.
+        juice.add('eliteHit');
+        juice.spawn(F.ring, x, y, 0, 0, 0.5, 0.03, 0xd393e8, 0.9, 1, 9);
+        juice.spawn(F.ring, x, y, 0, 0, 0.7, 0.02, 0xd393e8, 0.7, 1, 14);
+        juice.word(x, y, WORD_FOR.heavy, 0.012, now);
+        sfx.kill(x, y);
+        break;
+      }
+      case EV.CLING: {
+        juice.add('grab');
+        juice.spawn(F.ring, x, y, 0, 0, 0.22, 0.018, 0xff5545, 0.85, 1, 1.6);
+        sfx.grab(x, y);
+        break;
+      }
+      case EV.SHAKEOFF: {
+        juice.add('medium');
+        juice.spawn(F.ring, x, y, 0, 0, 0.3, 0.02, 0xffffff, 0.9, 1, 3.4);
+        for (let k = 0; k < 8; k++) {
+          const a = Math.random() * 6.283;
+          juice.spawn(F.shard, x, y, Math.cos(a) * 9, Math.sin(a) * 9,
+            0.22, 0.03, 0xfff0c0, 0.9, 0.88, 0);
+        }
+        sfx.throwBody(x, y);
+        break;
+      }
+      case EV.CLOUD: {
+        // mag is the radius; a slow bloom of sick-green puffs that OUTLIVES the
+        // burst, because the hazard on the floor outlives it too
+        juice.add('medium');
+        for (let k = 0; k < 10; k++) {
+          const a = Math.random() * 6.283;
+          const rr = Math.random() * mag * 0.8;
+          juice.spawn(F.puff, x + Math.cos(a) * rr, y + Math.sin(a) * rr,
+            Math.cos(a) * 0.8, Math.sin(a) * 0.8,
+            1.2 + Math.random() * 0.8, 0.05, 0x86b06a, 0.5, 0.97, 1.6);
+        }
+        sfx.kill(x, y);
+        break;
+      }
       case EV.SHOT: {
         // muzzle flash: bright, tiny, one frame's worth of life
         juice.add('light');

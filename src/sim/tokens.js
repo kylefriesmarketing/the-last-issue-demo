@@ -18,7 +18,7 @@
 // makes the horde go permanently passive, and it is almost impossible to spot by
 // eye. 2048 additions a tick is not worth that risk.
 
-import { TOKENS, TYPE, ST, SIM, msToTicks } from './tuning.js';
+import { TOKENS, TYPE, ST, SIM, ARCH, ARCH_GRIDW, ARCH_ATKW, msToTicks } from './tuning.js';
 import { atan2Brad, bradDelta } from './lut.js';
 
 const K = 64;                                    // candidates considered per rescore
@@ -42,11 +42,17 @@ export function tokenUpdate(world, playerId) {
   const type = world.type;
   const state = world.state;
 
-  // 1. tick the power-play holds, then recompute the pools from ground truth
+  // 1. tick the power-play holds, then recompute the pools from ground truth.
+  //    Pins ride the same loop: pPins is COUNTED from ST.CLING every tick, never
+  //    maintained by increments — the same reasoning as the token pools. A pin
+  //    counter that leaks by one leaves the hero permanently slowed, and nothing
+  //    on screen would ever say why.
   let gridUsed = 0;
   let atkUsed = 0;
+  let pins = 0;
   for (let i = 0; i < hi; i++) {
     if (!alive[i] || type[i] !== TYPE.HOLLOW) continue;
+    if (state[i] === ST.CLING) pins++;
     if (world.tokHold[i] > 0) {
       world.tokHold[i]--;
       if (world.tokHold[i] === 0) { world.gridTok[i] = 0; world.atkTok[i] = 0; }
@@ -54,6 +60,8 @@ export function tokenUpdate(world, playerId) {
     gridUsed += world.gridTok[i];
     atkUsed += world.atkTok[i];
   }
+  world.pPins[playerId] = pins;
+  if (pins === 0) world.pShake[playerId] = 0;
 
   if (world.globalAtkCd > 0) world.globalAtkCd--;
   for (let a = 0; a < world.archCd.length; a++) if (world.archCd[a] > 0) world.archCd[a]--;
@@ -89,8 +97,8 @@ export function tokenUpdate(world, playerId) {
   if (world.rescoreT > 0) return;
   world.rescoreT = RESCORE_TICKS;
 
-  const wGrid = TOKENS.WEIGHT.crowdMelee[0];
-  if (world.gridUsed + wGrid > world.gridCap) return;
+  // the cheapest candidate weighs 2; if even that can't fit, skip the scan
+  if (world.gridUsed + 2 > world.gridCap) return;
 
   const face = world.facing[playerId];
   const approach = TOKENS.RING.approach * SIM.BW;
@@ -103,8 +111,11 @@ export function tokenUpdate(world, playerId) {
     if (!alive[i] || type[i] !== TYPE.HOLLOW) continue;
     if (world.gridTok[i] || world.atkTok[i]) continue;
     const st = state[i];
-    // availability: an enemy in a hit reaction is not a candidate
-    if (st === ST.HITSTUN || st === ST.GRABBED || st === ST.THROWN || st === ST.TUMBLE) continue;
+    // availability: an enemy in a hit reaction is not a candidate — and the
+    // chorus-caller never wants a slot (it kites; it does not close), and an
+    // attached clinger already IS its attack.
+    if (st === ST.HITSTUN || st === ST.GRABBED || st === ST.THROWN || st === ST.TUMBLE ||
+        st === ST.CLING || world.arch[i] === ARCH.CHORUS) continue;
     if (world.hitstun[i] > 0 || world.cd[i] > 0 || world.bound[i] > 0) continue;
     const dx = world.px[i] - px;
     const dy = world.py[i] - py;
@@ -133,8 +144,12 @@ export function tokenUpdate(world, playerId) {
   }
 
   for (let k = 0; k < n; k++) {
-    if (world.gridUsed + wGrid > world.gridCap) break;
     const id = ids[k];
+    // ⚑ per-archetype weights (Kung-Fu Circle): a bloater weighs 3 where a hollow
+    // weighs 2, so the same grid budget admits fewer of the heavy things — the
+    // pressure composition changes without a single behaviour flag.
+    const wGrid = ARCH_GRIDW[world.arch[id]];
+    if (world.gridUsed + wGrid > world.gridCap) continue;
     world.gridTok[id] = wGrid;
     world.gridUsed += wGrid;
     world.state[id] = ST.APPROACH;
@@ -156,10 +171,13 @@ export function tokenUpdate(world, playerId) {
 // floor becomes the binding constraint again, which is what it is for.
 export function tryLaunch(world, id, archetype, variant) {
   if (world.globalAtkCd > 0) return false;
-  const slot = (archetype << 2) | (variant & 3);
+  // ⚠️ the anti-sync slot is now keyed by the FODDER archetype, not the caller's
+  // constant — five archetypes × 4 variants fits the same 32-entry table
+  const slot = (world.arch[id] << 2) | (variant & 3);
   if (world.archCd[slot] > 0) return false;
-  const wAtk = TOKENS.WEIGHT.crowdMelee[1];
+  const wAtk = ARCH_ATKW[world.arch[id]];
   if (world.atkUsed + wAtk > world.atkCap) return false;
+  void archetype;
 
   // ⚑ RELEASE_ON_LAUNCH: the grid slot frees the instant the swing starts, so the
   // front rank rotates continuously instead of standing there.

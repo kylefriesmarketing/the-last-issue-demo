@@ -10,6 +10,7 @@
 
 import {
   ENCOUNTER, PACING, WORLD, SIM, TYPE, ST, TIER, EV,
+  ARCH, ARCH_HP, ENEMY, secToTicks,
 } from './tuning.js';
 import { rngNext } from './rng.js';
 import { sin, cos } from './lut.js';
@@ -77,21 +78,53 @@ export function spawnUpdate(world, playerId) {
       const y = py + sin(ang) * r;
       if (x < 2 || y < 2 || x > WORLD.SIZE - 2 || y > WORLD.SIZE - 2) continue;
       if (!bodyFits(world, x, y)) continue;
-      placed = spawnHollow(world, x, y) >= 0;
+      placed = spawnFodder(world, x, y, pickArch(world)) >= 0;
     }
   }
 }
 
-export function spawnHollow(world, x, y) {
+// ⚑ §6.1: the composition IS the difficulty curve. Mission 1 is almost pure
+// hollows so the M1 feel survives untouched; the specials ramp with the mission
+// number, and the chorus-caller — the one fodder unit with kill-on-sight
+// priority — does not exist until mission 3. Deterministic (simRng), and always
+// ≥75% hollow: the specials are punctuation, not the sentence.
+function pickArch(world) {
+  const m = world.mission || 1;
+  const r = rngNext(world.simRng);
+  let t = 0.04 + Math.min(0.08, m * 0.015);          // sprinters: 5.5% → 11.5%
+  if (r < t) return ARCH.SPRINTER;
+  if (m >= 2) {
+    t += 0.03 + m * 0.008;                           // bloaters from mission 2
+    if (r < t) return ARCH.BLOATER;
+    t += 0.025 + m * 0.007;                          // clingers from mission 2
+    if (r < t) return ARCH.CLINGER;
+  }
+  if (m >= 3) {
+    t += 0.015;                                      // chorus-callers from mission 3
+    if (r < t) return ARCH.CHORUS;
+  }
+  return ARCH.HOLLOW;
+}
+
+export function spawnFodder(world, x, y, arch) {
   const id = world.spawn(TYPE.HOLLOW, x, y);
   if (id < 0) return -1;
-  world.hp[id] = ENCOUNTER.HOLLOW_HP;
+  world.arch[id] = arch;
+  world.hp[id] = ARCH_HP[arch];
   world.state[id] = ST.SEEK;
   world.tier[id] = TIER.C;
   world.facing[id] = (rngNext(world.simRng) * 65535) | 0;
+  // the chorus-caller arrives mid-breath: its first scream is staggered by id so
+  // two spawned the same tick don't scream in unison forever
+  if (arch === ARCH.CHORUS) world.cd[id] = secToTicks(ENEMY.chorus.summonCd * 0.5) + (id & 31);
   rollAgentCharacter(world, id);
   world.emit(EV.SPAWN, x, y, world.facing[id], 0, id);
   return id;
+}
+
+// The M0-M4 name, kept: every existing call site and test spawns a plain hollow.
+export function spawnHollow(world, x, y) {
+  return spawnFodder(world, x, y, ARCH.HOLLOW);
 }
 
 // Test / demo helper: drop N hollows in a ring immediately, no director.

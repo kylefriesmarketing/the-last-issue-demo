@@ -19,7 +19,7 @@ import {
   Application, Container, Sprite, ParticleContainer, Particle,
   RenderTexture, Texture, Graphics,
 } from '../../lib/pixi.min.mjs';
-import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK } from '../sim/tuning.js';
+import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH } from '../sim/tuning.js';
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
@@ -41,6 +41,9 @@ const IDLE_SHADES = new Uint32Array([
   0x93a7bf, 0x8b9fb7, 0x9cb0c8, 0x869ab2,
   0x99adc5, 0x8fa3bb, 0xa3b7cf, 0x8293ab,
 ]);
+
+const TINT_BLOATER = 0x9fc287;    // sick green — it is full of the plague
+const TINT_CHORUS = 0xd393e8;     // violet: kill on sight, and dressed to say so
 
 const TINT = {
   idle: 0x93a7bf,        // far crowd: cool, quiet, background
@@ -386,17 +389,29 @@ export class Renderer {
       p.rotation = (a0 + d * alpha) * (TAU / 65536);
 
       const st = world.state[i];
+      const arch = world.arch[i];
       let tex, tint;
       const isBound = world.bound[i] > 0;
       if (isBound) {
         tex = F.hollowStun;
         tint = world.boundKind[i] === 1 ? TINT.frozen : TINT.rooted;
-      } else if (st === ST.WINDUP) { tex = this.windFrames[swingVariant(i)]; tint = TINT.windup; }
+      } else if (st === ST.CLING) { tex = F.clingerGrip; tint = TINT.windup; }
+      else if (st === ST.WINDUP) { tex = this.windFrames[swingVariant(i)]; tint = TINT.windup; }
       else if (st === ST.ACTIVE) { tex = F.hollowHit; tint = TINT.active; }
       else if (st === ST.RECOVER) { tex = F.hollowHit; tint = TINT.windup; }
       else if (st === ST.THROWN || st === ST.TUMBLE) { tex = F.corpse; tint = TINT.thrown; }
       else if (st === ST.GRABBED) { tex = F.hollowStun; tint = TINT.stun; }
       else if (st === ST.HITSTUN) { tex = F.hollowStun; tint = TINT.stun; }
+      else if (arch !== ARCH.HOLLOW) {
+        // §5.7: the specials read by SILHOUETTE first; the chorus-caller — the
+        // kill-on-sight one — gets a colour of its own on top. Sprinters animate
+        // at double rate because moving fast IS their identity.
+        if (arch === ARCH.SPRINTER) { tex = (((world.tick >> 1) + i) & 1) ? F.sprinter0 : F.sprinter1; tint = IDLE_SHADES[i & 7]; }
+        else if (arch === ARCH.BLOATER) { tex = F.bloater; tint = TINT_BLOATER; }
+        else if (arch === ARCH.CLINGER) { tex = F.clinger; tint = IDLE_SHADES[i & 7]; }
+        else { tex = F.chorus; tint = TINT_CHORUS; }
+        if (world.gridTok[i]) tint = TINT.holder;
+      }
       else {
         tex = this.walkFrames[(t4 + i) & 3];
         tint = world.gridTok[i] ? TINT.holder

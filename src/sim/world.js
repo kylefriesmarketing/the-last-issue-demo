@@ -76,6 +76,8 @@ export class World {
     this.boundKind = new Uint8Array(MAX_AGENTS);    // 1 frozen (shatters), 2 rooted
     this.arcMark = new Int32Array(MAX_AGENTS);      // tick this agent was last chained to
     this.civLed = new Uint8Array(MAX_AGENTS);       // a civilian you have collected keeps going
+    this.arch = new Uint8Array(MAX_AGENTS);         // fodder archetype, see ARCH in tuning
+    this.clingAng = new Uint16Array(MAX_AGENTS);    // where on the hero a clinger hangs, brads
     this.civSteer = new Uint16Array(MAX_AGENTS);    // committed deflection heading, brads
     this.civHold = new Uint8Array(MAX_AGENTS);      // 1 while wall-following
     this.civLeave = new Float32Array(MAX_AGENTS);   // distance to the goal when hugging began
@@ -134,6 +136,8 @@ export class World {
     this.pAdrenal = new Uint8Array(MAX_PLAYERS);
     this.pPack = new Float32Array(MAX_PLAYERS);
     this.pKineticSink = new Uint8Array(MAX_PLAYERS);
+    this.pPins = new Uint8Array(MAX_PLAYERS);       // clingers currently attached
+    this.pShake = new Uint8Array(MAX_PLAYERS);      // attack presses toward the shake-off
     this.relicAccum = 0;
     this.pBarriers = new Int32Array(MAX_PLAYERS * 4);  // WARDEN: entity ids, -1 empty
     for (let i = 0; i < MAX_PLAYERS; i++) this.pHeld[i] = -1;
@@ -291,6 +295,8 @@ export class World {
     this.bound[id] = 0;
     this.boundKind[id] = 0;
     this.civLed[id] = 0;
+    this.arch[id] = 0;
+    this.clingAng[id] = 0;
     this.civSteer[id] = 0;
     this.civHold[id] = 0;
     this.civLeave[id] = 0;

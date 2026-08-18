@@ -23,7 +23,7 @@
 
 import {
   BRICK, INPUT, KNOCKBACK, SIM, WORLD, STAT, FLAG,
-  TYPE, ST, TIER, EV, f60ToTicks, msToTicks, secToTicks,
+  TYPE, ST, TIER, EV, ENEMY, f60ToTicks, msToTicks, secToTicks,
   STRIKEABLE, BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
@@ -65,7 +65,17 @@ export function heroUpdate(world, p) {
   const ay = inp[o + INP.AIM_Y];
 
   // ---- buffers: last input wins, never a queue ----
-  if (inp[o + INP.ATTACK] > 0) { world.pBufAttack[p] = BUF_ATTACK; inp[o + INP.ATTACK] = 0; }
+  if (inp[o + INP.ATTACK] > 0) {
+    world.pBufAttack[p] = BUF_ATTACK;
+    inp[o + INP.ATTACK] = 0;
+    // ⚑ CLINGER shake-off. Every attack press while pinned is also a shake —
+    // the swing still happens (fists can simply kill the thing), but four
+    // presses ALWAYS break the pin, whatever you are armed with. A pin a gun
+    // build cannot escape is not a threat, it is a coffin.
+    if (world.pPins[p] > 0 && ++world.pShake[p] >= ENEMY.clinger.shakeToBreak) {
+      flingPins(world, p, id);
+    }
+  }
   else if (world.pBufAttack[p] > 0) world.pBufAttack[p]--;
   if (inp[o + INP.GRAB] > 0) { world.pBufGrab[p] = BUF_GRAB; inp[o + INP.GRAB] = 0; }
   else if (world.pBufGrab[p] > 0) world.pBufGrab[p]--;
@@ -189,7 +199,29 @@ export function heroUpdate(world, p) {
 }
 
 function moveSpeed(world, p, K) {
-  return K.speed * stat(world, p, STAT.MOVE_SPEED_MUL);
+  // ⚑ §6.1: "a pinned hero is dead" is the fail state the whole moment-to-moment
+  // game orbits, and the clinger is how it starts. One pin halves you; two or
+  // more is a floor of 0.35, not a product — three clingers at 0.5³ would be a
+  // stun, and stuns are on the mush list.
+  const pins = world.pPins[p];
+  const pinMul = pins === 0 ? 1 : (pins === 1 ? ENEMY.clinger.slow : 0.35);
+  return K.speed * stat(world, p, STAT.MOVE_SPEED_MUL) * pinMul;
+}
+
+// Break every attached clinger off the hero: thrown a body-length clear, hurt,
+// and staggered. Fired by the shake-off and by every traversal ability — a dash
+// that did not shed the thing biting your shoulder would not read as a dash.
+function flingPins(world, p, id) {
+  let any = false;
+  for (let i = 0; i < world.hi; i++) {
+    if (!world.alive[i] || world.state[i] !== ST.CLING) continue;
+    any = true;
+    world.state[i] = ST.HITSTUN;         // leave CLING before damage(), or the
+    world.hitstun[i] = 8;                // knockback guard glues it back on
+    damage(world, i, 8, world.px[id], world.py[id], 'heavy', 'medium', false, p);
+  }
+  world.pShake[p] = 0;
+  if (any) world.emit(EV.SHAKEOFF, world.px[id], world.py[id], world.facing[id], 1, id);
 }
 
 function abilityCd(world, p, K) {
@@ -199,6 +231,7 @@ function abilityCd(world, p, K) {
 
 // Each chassis's traversal. BLINK resolves instantly; the rest run as a state.
 function startAbility(world, p, id, K) {
+  if (world.pPins[p] > 0) flingPins(world, p, id);
   const A = K.ability;
   const f = world.facing[id];
   const ticks = secToTicks(A.time);

@@ -122,6 +122,66 @@ function drawShard(g, x, y) {
   g.restore();
 }
 
+// ---- M5 fodder silhouettes --------------------------------------------------
+//
+// Same 64px cell and the same white-for-tinting rule as the hollow. The bloater
+// is drawn FAT within the cell rather than scaled up — the ParticleContainer's
+// vertex buffer is static (vertex: false), so per-agent scale cannot change at
+// runtime; per-agent DRAWING can.
+
+function drawSprinter(g, x, y, ph) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 2, 10, 1.35);                    // lean torso, stretched
+  blob(g, cx, cy - 13, 6.5, 1);                     // small head, thrust forward
+  // arms pumping hard — the sprint IS the silhouette
+  g.save(); g.translate(cx, cy); g.rotate(ph); g.fillRect(-16, -3, 13, 5); g.restore();
+  g.save(); g.translate(cx, cy); g.rotate(-ph); g.fillRect(3, -3, 13, 5); g.restore();
+  g.restore();
+}
+
+function drawBloater(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 1, 24, 0.94);                    // the sack
+  blob(g, cx, cy - 20, 7, 1);                       // a head that looks too small
+  g.globalAlpha = 0.4;                              // lumps: it is full of something
+  blob(g, cx - 9, cy - 4, 7, 1);
+  blob(g, cx + 8, cy + 6, 8, 1);
+  blob(g, cx - 4, cy + 10, 6, 1);
+  g.restore();
+}
+
+function drawClingerFrame(g, x, y, reach) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 4, 9, 1.1);                      // small body
+  blob(g, cx, cy - 8, 6.5, 1);
+  // the arms ARE the identity: far too long, reaching forward
+  g.save(); g.translate(cx, cy - 2); g.rotate(0.5 - reach * 0.35); g.fillRect(0, -2.6, 24 + reach * 4, 5); g.restore();
+  g.save(); g.translate(cx, cy - 2); g.rotate(-0.5 + reach * 0.35); g.fillRect(0, -2.6, 24 + reach * 4, 5); g.restore();
+  g.restore();
+}
+
+function drawChorus(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 6, 11, 1);
+  // head thrown BACK, mouth a ring — mid-scream is its resting face
+  blob(g, cx, cy - 10, 9, 1);
+  g.globalCompositeOperation = 'destination-out';
+  g.beginPath(); g.arc(cx, cy - 11, 4, 0, Math.PI * 2); g.fill();
+  g.globalCompositeOperation = 'source-over';
+  g.strokeStyle = '#ffffff'; g.lineWidth = 2; g.globalAlpha = 0.55;
+  g.beginPath(); g.arc(cx, cy - 11, 13, -0.9, 0.9); g.stroke();
+  g.beginPath(); g.arc(cx, cy - 11, 17, -0.7, 0.7); g.stroke();
+  g.restore();
+}
+
 // ---- M4 objective props ---------------------------------------------------
 //
 // ⚠️ §5.7 again: at this density the readable channels are SILHOUETTE and state
@@ -264,6 +324,13 @@ export function buildAtlas() {
   put('playerWind', (x, y) => drawPlayer(g, x, y, -1.9, -1.4, -4));
   put('playerSwing', (x, y) => drawPlayer(g, x, y, 0.15, 1.5, 7));
   put('playerCarry', (x, y) => drawPlayer(g, x, y, -0.35, 0.35, 2));
+
+  put('sprinter0', (x, y) => drawSprinter(g, x, y, 0.55));
+  put('sprinter1', (x, y) => drawSprinter(g, x, y, -0.55));
+  put('bloater', (x, y) => drawBloater(g, x, y));
+  put('clinger', (x, y) => drawClingerFrame(g, x, y, 0));
+  put('clingerGrip', (x, y) => drawClingerFrame(g, x, y, 1));
+  put('chorus', (x, y) => drawChorus(g, x, y));
 
   put('relay', (x, y) => drawRelay(g, x, y));
   put('shelter', (x, y) => drawShelter(g, x, y));
