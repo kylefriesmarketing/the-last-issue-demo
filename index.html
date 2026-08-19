@@ -59,6 +59,20 @@
     color: #b39ddb; pointer-events: none; text-shadow: 0 1px 3px #000;
   }
 
+  /* ---- elite speech: the turned keep their minds (§2.3) ---- */
+  #speech {
+    position: fixed; left: 50%; bottom: 96px; transform: translateX(-50%);
+    max-width: 640px; padding: 8px 18px; text-align: center;
+    background: rgba(10,12,18,0.82); border: 1px solid rgba(243,234,216,0.2);
+    border-radius: 3px; display: none; pointer-events: none;
+  }
+  #speech.on { display: block; }
+  #speechwho {
+    display: block; font-size: 10px; letter-spacing: 2.5px; color: var(--accent);
+    margin-bottom: 3px;
+  }
+  #speechline { font-family: Georgia, serif; font-size: 14.5px; line-height: 1.5; font-style: italic; }
+
   /* ---- objective ---- */
   #obj {
     position: fixed; left: 50%; top: 12px; transform: translateX(-50%);
@@ -356,6 +370,7 @@
 <div id="obj">OBJECTIVE<div id="objbar"><div id="objfill"></div></div></div>
 <div id="hpbar"><div id="hpfill"></div></div>
 <div id="corrlabel">CORRUPTION 0</div>
+<div id="speech"><span id="speechwho"></span><span id="speechline"></span></div>
 <div id="corr"><div id="corrfill"></div></div>
 <div id="kit" class="panel" style="left:50%;bottom:84px;transform:translateX(-50%);min-width:340px;text-align:center;white-space:normal"></div>
 

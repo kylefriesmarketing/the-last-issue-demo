@@ -68,6 +68,23 @@ const PROP_LOOK = {
   [TYPE.TURNED]:   { tex: 'turned',   scale: 4.2 / 64, tint: 0xff7a5c, spin: 0 },
 };
 
+// The five turned, by elite kind (world.arch on a TYPE.TURNED entity).
+const ELITE_LOOK = [
+  { tex: 'eliteBrick',     scale: 5.2 / 64, tint: 0xd8a06a },
+  { tex: 'eliteSpeedster', scale: 4.4 / 64, tint: 0x8ad8e8 },
+  { tex: 'eliteBlaster',   scale: 4.6 / 64, tint: 0xffd98a },
+  { tex: 'eliteWarden',    scale: 4.8 / 64, tint: 0xa8c8a0 },
+  { tex: 'eliteStalker',   scale: 4.6 / 64, tint: 0xc0aee0 },
+];
+
+// ⚠️ Found while wiring the warden: BARRIERS WERE DRAWN NOWHERE. The player
+// warden's walls have stamped the cost grid since M3 — hollows pathed around
+// them — but no view existed. Invisible walls, shipped for two milestones, and
+// nobody noticed because a crowd behaving correctly around them LOOKS like
+// magic instead of like a bug. Same class as the invisible relay. Both barrier
+// owners draw now: yours gold, the turned warden's sickly green.
+PROP_LOOK[TYPE.BARRIER] = { tex: 'slab', scale: 3.4 / 64, tint: 0xd8c07a, spin: 0 };
+
 export class Renderer {
   constructor() {
     this.app = null;
@@ -325,8 +342,27 @@ export class Renderer {
       }
       this.propN++;
       s.visible = true;
-      s.texture = F[look.tex];
-      s.scale.set(look.scale);
+
+      // ⚑ THE TURNED override the generic prop look with their own silhouette,
+      // their state colour, and — for QUIETUS — their visibility. Hidden means
+      // LOITER/SEEK: alpha 0, and the parting crowd is the only tell, exactly
+      // as §6.2 writes it. WINDUP flashes red like every other telegraph.
+      let tex = look.tex, scale = look.scale, tint = look.tint, alpha2 = 1;
+      if (world.type[i] === TYPE.TURNED) {
+        const el = ELITE_LOOK[world.arch[i]] || ELITE_LOOK[0];
+        tex = el.tex; scale = el.scale; tint = el.tint;
+        const st = world.state[i];
+        if (st === ST.WINDUP) tint = 0xff5545;
+        else if (st === ST.RECOVER) tint = 0xfff0c0;          // the punish window
+        if (world.arch[i] === 4) {                            // QUIETUS
+          alpha2 = (st === ST.WINDUP || st === ST.RECOVER) ? 1
+            : (st === ST.ACTIVE ? 0.6 : 0.0);
+        }
+      } else if (world.type[i] === TYPE.BARRIER && world.arch[i] === 1) {
+        tint = 0x8fae87;                                      // hostile barrier
+      }
+      s.texture = F[tex];
+      s.scale.set(scale);
       s.x = world.ppx[i] + (world.px[i] - world.ppx[i]) * alpha;
       s.y = world.ppy[i] + (world.py[i] - world.ppy[i]) * alpha;
       s.rotation = look.spin
@@ -335,8 +371,8 @@ export class Renderer {
 
       // a struck prop flashes, exactly like a struck body — the feedback rule
       // does not get an exception for scenery
-      s.tint = world.hitT[i] > 3 ? 0xffe9c4 : look.tint;
-      s.alpha = 1;
+      s.tint = world.hitT[i] > 3 ? 0xffe9c4 : tint;
+      s.alpha = alpha2;
     }
     // ⚠️ A shell you cannot see is a mine. The LOBBER's whole read is watching
     // the round travel and deciding whether you are standing too close.

@@ -321,6 +321,56 @@ export function pumpEvents(world, juice, sfx, now, stampCorpse) {
       //   lobber    a shell you can watch, then a ring
       //   lance     a continuous line, not a burst
 
+      case EV.SPEAK: {
+        // dir carries the elite kind, mag the line index. Words are view state;
+        // main.js renders the subtitle bar through this hook.
+        if (juice.onSpeak) juice.onSpeak(dir | 0, mag | 0);
+        break;
+      }
+      case EV.ELITE_DOWN: {
+        // The biggest beat in the game. eliteDeath hit-stop already fired in the
+        // sim; the view adds the flash, the double ring, and asks main.js for a
+        // quarter second at 0.35x — the bible's slow-mo, view-side so headless
+        // runs never see it.
+        juice.add('eliteDeath');
+        juice.screenFlash(1, 0.92, 0.75, 0.4);
+        juice.spawn(F.ring, x, y, 0, 0, 0.6, 0.035, 0xffffff, 1, 1, 12);
+        juice.spawn(F.ring, x, y, 0, 0, 0.9, 0.025, 0xffcf5c, 0.8, 1, 20);
+        for (let k = 0; k < 22; k++) {
+          const a = Math.random() * 6.283;
+          const sp = 5 + Math.random() * 16;
+          juice.spawn(F.shard, x, y, Math.cos(a) * sp, Math.sin(a) * sp,
+            0.5 + Math.random() * 0.4, 0.038, 0xfff0c0, 1, 0.9, 0);
+        }
+        if (juice.onSlowMo) juice.onSlowMo(0.25, 0.35);
+        sfx.throwBody(x, y);
+        break;
+      }
+      case EV.WRECK: {
+        // mag 0 = the windup roar, mag 1 = the launch
+        if (mag > 0) {
+          juice.add('heavy');
+          juice.kick(dx, dy, SHAKE.DIRECTIONAL_KICK_PX[1]);
+        }
+        sfx.swing(x, y);
+        break;
+      }
+      case EV.SWEEP: {
+        // the beam: a line of hot dots from the blaster along the sweep angle,
+        // redrawn every tick it burns — cheap, and it reads as a wall of light
+        for (let k = 0; k < 8; k++) {
+          const t = 1.5 + (k / 8) * mag;
+          juice.spawn(F.dot, x + dx * t, y + dy * t, dx * 2, dy * 2,
+            0.07, 0.02, 0xffd98a, 0.9, 1, 0);
+        }
+        break;
+      }
+      case EV.BOX: {
+        juice.add('medium');
+        juice.spawn(F.ring, x, y, 0, 0, 0.4, 0.02, 0xa8c8a0, 0.9, 1, mag * 2.4);
+        sfx.grab(x, y);
+        break;
+      }
       case EV.SCREAM: {
         // kill-on-sight priority is earned by being IMPOSSIBLE to miss: two
         // expanding rings, a word, and a real shake even off-centre.

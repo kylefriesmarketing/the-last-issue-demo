@@ -20,7 +20,8 @@ import { sin, cos } from './lut.js';
 import { bodyFits } from './arena.js';
 import { rollOffer } from './mutations.js';
 import { stat } from './stats.js';
-import { OBJ, setupObjective, objectiveUpdate, turnedUpdate } from './objectives.js';
+import { OBJ, setupObjective, objectiveUpdate } from './objectives.js';
+import { eliteUpdate } from './elites.js';
 
 export const PHASE = { MISSION: 0, OFFER: 1, OVER: 2 };
 export const RESULT = { NONE: 0, DAWN: 1, TURNED: 2, DOWN: 3 };
@@ -95,7 +96,7 @@ export function runUpdate(world, p) {
   }
 
   // the hunt target is the only enemy that steers itself
-  if (world.objKind === OBJ.HUNT) turnedUpdate(world, p);
+  if (world.objKind === OBJ.HUNT) eliteUpdate(world, p);
 
   let done;
   if (world.objKind === OBJ.PURGE) {

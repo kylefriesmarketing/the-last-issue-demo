@@ -229,6 +229,19 @@ export class World {
     this.siegeId = -1;                              // a prop the crowd attacks instead of you
     this.siegeR = 0;
     this.mapKey = 'plaza';
+    this.districtIx = -1;                           // which district this arena is (elite pick)
+    this.eliteForce = -1;                           // pin the hunt's elite (tests)
+
+    // ---------- M5c: the one live elite's scratch state ----------
+    // Scalars, not arrays: exactly one turned hero exists per hunt.
+    this.elWreckLive = 0;
+    this.elWreckX = 0; this.elWreckY = 0;
+    this.elWreckVX = 0; this.elWreckVY = 0;
+    this.elWreckT = 0;
+    this.elDirX = 0; this.elDirY = 0;               // the speedster's locked heading
+    this.elAux = 0;                                 // the blaster's sweep offset
+    this.elSwatT = 0;                               // shared close-range swat timer
+    this.elSpoke = 0;                               // speech thresholds already fired
     this.openX = 0;                                 // findOpenNear publishes here
     this.openY = 0;
 

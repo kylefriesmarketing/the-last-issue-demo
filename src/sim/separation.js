@@ -112,6 +112,14 @@ function resolve(world, i, j, minD, minD2, px, py, type, state, alive, tier) {
   // a leaping or hovering hero is OVER the crowd — no contact in either direction
   if (iIsPlayer && world.pAirborne[i]) return 1;
   if (jIsPlayer && world.pAirborne[j]) return 1;
+  // ⚠️ A DASHING ELITE passes THROUGH, like a thrown body. Without this the
+  // player-shoves-everything rule made the HERO a wall: the speedster dash
+  // measured 7.9u/s against its authored 15 while overlapping the player, and
+  // ground to a stop AT the hero — so baiting it into the masonry behind you,
+  // the exploit the bible lists, was physically impossible. The whole fantasy
+  // is that it CANNOT stop for you.
+  if (type[i] === TYPE.TURNED && state[i] === ST.ACTIVE) return 1;
+  if (type[j] === TYPE.TURNED && state[j] === ST.ACTIVE) return 1;
   // ⚠️ Fixtures (barriers, relays, shelters, caches) are TERRAIN, not bodies.
   // Left movable, separation walks a WARDEN barrier off the cost-grid stamp it
   // owns and the arena fills with invisible walls — that bug cost an hour. The

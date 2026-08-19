@@ -489,7 +489,10 @@ function swing(world, p, id, step, K, W) {
         const j = world.cellItems[k];
         if (j === id || !world.alive[j]) continue;
         const ty = world.type[j];
-        if (!STRIKEABLE[ty]) continue;
+        // A HOSTILE barrier (the turned warden's box, arch 1) is strikeable —
+        // "break the barrier from inside" is the listed exploit. Your own
+        // warden's walls are not, or every swing would chip your own cover.
+        if (!STRIKEABLE[ty] && !(ty === TYPE.BARRIER && world.arch[j] === 1)) continue;
         if (world.state[j] === ST.GRABBED) continue;
         const dx = world.px[j] - world.px[id];
         const dy = world.py[j] - world.py[id];

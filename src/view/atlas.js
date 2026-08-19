@@ -182,6 +182,81 @@ function drawChorus(g, x, y) {
   g.restore();
 }
 
+// ---- M5c: the turned ------------------------------------------------------
+//
+// Each elite is one Sprite, not a particle, so these can be denser drawings —
+// but the rule holds: white shapes, tint from the renderer, silhouette first.
+
+function drawEliteBrick(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 2, 22, 0.8);                     // shoulders like a doorway
+  g.fillRect(cx - 27, cy - 8, 12, 24);              // arms as pillars
+  g.fillRect(cx + 15, cy - 8, 12, 24);
+  blob(g, cx, cy - 16, 8, 1);                       // head sunk between them
+  g.globalAlpha = 0.45;                             // cracked plates
+  g.fillRect(cx - 12, cy - 4, 9, 3);
+  g.fillRect(cx + 4, cy + 6, 10, 3);
+  g.restore();
+}
+
+function drawEliteSpeedster(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx + 6, cy, 11, 0.62);                    // body stretched by speed
+  blob(g, cx + 16, cy, 6, 1);                       // head at the very front
+  g.globalAlpha = 0.5;                              // the afterimages ARE the body
+  blob(g, cx - 4, cy, 10, 0.6);
+  g.globalAlpha = 0.28;
+  blob(g, cx - 14, cy, 9, 0.58);
+  g.globalAlpha = 0.14;
+  blob(g, cx - 23, cy, 8, 0.55);
+  g.restore();
+}
+
+function drawEliteBlaster(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 4, 13, 1);
+  blob(g, cx, cy - 12, 10, 1);                      // a head that is mostly lens
+  g.globalCompositeOperation = 'destination-out';
+  g.beginPath(); g.arc(cx, cy - 12, 5.5, 0, Math.PI * 2); g.fill();
+  g.globalCompositeOperation = 'source-over';
+  g.globalAlpha = 0.6;                              // the light leaking out
+  g.beginPath(); g.arc(cx, cy - 12, 3, 0, Math.PI * 2); g.fill();
+  g.fillRect(cx - 22, cy - 14, 8, 4);               // vents
+  g.fillRect(cx + 14, cy - 14, 8, 4);
+  g.restore();
+}
+
+function drawEliteWarden(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 3, 14, 0.95);
+  blob(g, cx, cy - 13, 7.5, 1);
+  // slabs on the back — she carries the walls with her
+  g.fillRect(cx - 26, cy - 6, 7, 20);
+  g.fillRect(cx + 19, cy - 6, 7, 20);
+  g.fillRect(cx - 10, cy - 26, 20, 7);
+  g.restore();
+}
+
+function drawEliteStalker(g, x, y) {
+  const cx = x + CELL / 2, cy = y + CELL / 2;
+  g.save();
+  g.fillStyle = '#ffffff';
+  blob(g, cx, cy + 2, 8, 1.5);                      // too thin, too tall
+  blob(g, cx, cy - 16, 6, 1);
+  // blades where hands should be
+  g.save(); g.translate(cx, cy); g.rotate(0.7); g.fillRect(4, -2, 24, 3.5); g.restore();
+  g.save(); g.translate(cx, cy); g.rotate(-0.7); g.fillRect(4, -1.5, 24, 3.5); g.restore();
+  g.restore();
+}
+
 // ---- M4 objective props ---------------------------------------------------
 //
 // ⚠️ §5.7 again: at this density the readable channels are SILHOUETTE and state
@@ -337,6 +412,11 @@ export function buildAtlas() {
   put('cache', (x, y) => drawCache(g, x, y));
   put('civilian', (x, y) => drawCivilian(g, x, y));
   put('turned', (x, y) => drawTurned(g, x, y));
+  put('eliteBrick', (x, y) => drawEliteBrick(g, x, y));
+  put('eliteSpeedster', (x, y) => drawEliteSpeedster(g, x, y));
+  put('eliteBlaster', (x, y) => drawEliteBlaster(g, x, y));
+  put('eliteWarden', (x, y) => drawEliteWarden(g, x, y));
+  put('eliteStalker', (x, y) => drawEliteStalker(g, x, y));
 
   put('dot', (x, y) => drawSoft(g, x, y, 7, 0.4));
   put('puff', (x, y) => drawSoft(g, x, y, 26, 0.15));

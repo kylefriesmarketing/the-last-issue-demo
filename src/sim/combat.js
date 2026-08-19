@@ -14,7 +14,7 @@
 
 import {
   HITSTOP, KNOCKBACK, THROW, ENCOUNTER, BRICK, TOKENS, AGGRO,
-  TYPE, ST, EV, STAT, FLAG, ARCH, ENEMY, msToTicks, f60ToTicks, secToTicks, SIM, WORLD,
+  TYPE, ST, EV, STAT, FLAG, ARCH, ENEMY, ELITE, ELITE_VULN, msToTicks, f60ToTicks, secToTicks, SIM, WORLD,
   STRIKEABLE, BODY,
 } from './tuning.js';
 import { atan2Brad, sin, cos } from './lut.js';
@@ -23,6 +23,7 @@ import { releaseTokens } from './tokens.js';
 import { stat, hasFlag } from './stats.js';
 import { wakeAround } from './run.js';
 import { shatter, lightCloud } from './signatures.js';
+import { stampEliteBarrier } from './barrierstamp.js';
 import { PA } from './world.js';
 
 const PA_DEAD = PA.DEAD;
@@ -73,14 +74,16 @@ export function applyKnockback(world, id, key, nx, ny, mul) {
     return;
   }
   const k = KNOCKBACK[key];
-  const weight = world.type[id] === TYPE.PLAYER ? KNOCKBACK.WEIGHT.elite : KNOCKBACK.WEIGHT.crowd;
+  const kty = world.type[id];
+  const weight = (kty === TYPE.PLAYER || kty === TYPE.TURNED)
+    ? KNOCKBACK.WEIGHT.elite : KNOCKBACK.WEIGHT.crowd;
   const kb = (k.base + k.growth * (world.dmgAcc[id] / 100)) * (mul === undefined ? 1 : mul);
   const speed = KNOCKBACK.speedFrom(kb, weight) * SIM.BW;   // bw/s → world units/s
   world.kbx[id] = nx * speed;
   world.kby[id] = ny * speed;
   const hs = k.hitstun;
   if (world.hitstun[id] < hs) world.hitstun[id] = hs;
-  if (world.state[id] !== ST.THROWN) world.state[id] = ST.HITSTUN;
+  if (world.state[id] !== ST.THROWN && kty !== TYPE.TURNED) world.state[id] = ST.HITSTUN;
 }
 
 // Strike Assist: bend the launch vector back toward the screen so the best hits
@@ -116,6 +119,13 @@ export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, fin
   if (!world.alive[victim]) return false;
   const isPlayer = world.type[victim] === TYPE.PLAYER;
   const isRelay = world.type[victim] === TYPE.RELAY;
+  const isElite = world.type[victim] === TYPE.TURNED;
+
+  // The RECOVER window IS the fight (§6.2): an elite mid-recovery takes
+  // ELITE_VULN x damage, so every exploit pays in the same currency.
+  if (isElite && world.state[victim] === ST.RECOVER) {
+    amount = Math.round(amount * ELITE_VULN);
+  }
 
   if (isPlayer) {
     amount = Math.round(amount * stat(world, victim, STAT.DAMAGE_TAKEN_MUL));
@@ -139,7 +149,15 @@ export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, fin
     if (world.gridTok[victim] || world.atkTok[victim]) {
       world.tokHold[victim] = msToTicks(TOKENS.POWER_PLAY_HOLD_MS);
     }
-    if (world.state[victim] !== ST.THROWN && world.state[victim] !== ST.GRABBED) {
+    // The TURNED BRICK is immune to knockback — its whole line in the bible's
+    // table. Other elites take it only while SEEK/LOITER: knockback that lands
+    // mid-phase would let chip damage cancel every windup, and an elite that
+    // never finishes an attack is scenery.
+    const eliteNoKb = (isElite && (world.arch[victim] === ELITE.BRICK ||
+      (world.state[victim] !== ST.SEEK && world.state[victim] !== ST.LOITER))) ||
+      world.type[victim] === TYPE.BARRIER;
+    if (!eliteNoKb &&
+        world.state[victim] !== ST.THROWN && world.state[victim] !== ST.GRABBED) {
       strikeAssist(world, nx, ny, world.px[victim], world.py[victim],
         world.px[0], world.py[0], KNOCKBACK.STRIKE_ASSIST_K);
       const kbMul = by >= 0 ? stat(world, by, STAT.KNOCKBACK_MUL) : 1;
@@ -147,7 +165,7 @@ export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, fin
     }
   }
 
-  let mul = isPlayer ? 1 : HITSTOP.MUL.crowdVictim;
+  let mul = isPlayer ? 1 : (isElite ? HITSTOP.MUL.eliteVictim : HITSTOP.MUL.crowdVictim);
   if (finishing) mul *= HITSTOP.MUL.finishingBlow;
   hitStop(world, hitstopKey, -1, victim, mul);
 
@@ -336,6 +354,21 @@ function shockwaveQuiet(world, x, y, radius, dmg, p) {
 }
 
 export function killAgent(world, id) {
+  // ⚠️ A hostile barrier that dies by DAMAGE comes through here, not through
+  // eliteBarriersUpdate — and the first draft killed it without unstamping the
+  // cost grid. A phantom wall, the exact failure the stamp comment warns about,
+  // reached from a third direction. The unstamp lives at the kill site now, so
+  // no path can retire a barrier and leave its ghost in the grid.
+  if (world.type[id] === TYPE.BARRIER && world.arch[id] === 1) {
+    stampEliteBarrier(world, world.px[id], world.py[id], 3, false);
+  }
+  // ⚑ ELITE DOWN: the biggest beat the sim can emit. The view answers with the
+  // eliteDeath freeze and a quarter-second of slow motion.
+  if (world.type[id] === TYPE.TURNED) {
+    world.emit(EV.ELITE_DOWN, world.px[id], world.py[id], world.facing[id], world.arch[id], id);
+    world.emit(EV.SPEAK, world.px[id], world.py[id], world.arch[id], 4, id);
+    hitStop(world, 'eliteDeath', -1, -1, 1);
+  }
   // ⚑ BLOATER: it bursts WHERE IT DIES — and a thrown bloater dies where it
   // LANDS, which is the §6.1 "area denial you can weaponize" line made literal:
   // grab one, bowl it into a choke, and the cloud is yours to aim.
@@ -395,6 +428,23 @@ export function updateThrown(world, id) {
     return;
   }
   world.stT[id]--;
+
+  // A thrown body SMASHES an elite barrier — the WARDEN's box has a door if you
+  // are willing to use a hollow as the key. Only hostile barriers (arch 1)
+  // break; your own warden's walls shrug it off.
+  {
+    const sx2 = world.px[id] + world.kbx[id] * (1 / SIM.TICK_HZ);
+    const sy2 = world.py[id] + world.kby[id] * (1 / SIM.TICK_HZ);
+    for (let j = 0; j < world.hi; j++) {
+      if (!world.alive[j] || world.type[j] !== TYPE.BARRIER || world.arch[j] !== 1) continue;
+      const ddx = world.px[j] - sx2;
+      const ddy = world.py[j] - sy2;
+      if (ddx * ddx + ddy * ddy > 2.6) continue;
+      world.hp[j] = 0;                    // eliteBarriersUpdate unstamps and clears it
+      hitStop(world, 'throwImpact', -1, -1, 1);
+      world.emit(EV.WALL_BOUNCE, world.px[j], world.py[j], world.facing[id], 1, j);
+    }
+  }
 
   // wall bounce
   if (speedBw >= THROW.WALL_BOUNCE.minSpeed) {

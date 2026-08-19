@@ -37,6 +37,7 @@ import { KITS } from './sim/chassis.js';
 import { SIGNATURE, SIGNATURE_ORDER } from './sim/tuning.js';
 import { sigCooldownTicks } from './sim/signatures.js';
 import { logRun, pickWinRates } from './meta/instrument.js';
+import { ELITE_LINES, ELITE_SPEAKER } from './meta/elitelines.js';
 
 const canvas = document.getElementById('stage');
 const hudEl = document.getElementById('hud');
@@ -168,6 +169,7 @@ function newWorld(mapKey, objective) {
     chassis: currentHero ? KITS[currentHero.chassis].key : 'brick',
     map: mapKey || 'plaza',
     objective: objective === undefined ? 'purge' : objective,
+    district: atDistrict,
   });
   if (currentHero) {
     applyHero(w, 0, currentHero, recomputeStats, applyOriginStart);
@@ -207,6 +209,8 @@ addEventListener('resize', resize);
 
 let acc = 0;
 let prev = 0;
+let sloMoT = 0;
+let sloMoScale = 1;
 const frameSamples = new Float64Array(240);
 let frameI = 0;
 let worstCam = 0;
@@ -287,7 +291,9 @@ function frame(nowMs) {
   // ⚠️ The map and the Roost are SCREENS, not overlays over a live fight. Without
   // this the crowd keeps swinging behind them and you come back to a corpse.
   const onMap = mapEl.classList.contains('on') || roostEl.classList.contains('on');
-  advance(onMap ? 0 : Math.min(t - prev, SIM.FRAME_CLAMP), t, true);   // ⚑ spiral-of-death guard
+  let ft = onMap ? 0 : Math.min(t - prev, SIM.FRAME_CLAMP);   // ⚑ spiral-of-death guard
+  if (sloMoT > 0) { sloMoT -= ft; ft *= sloMoScale; }         // elite-death slow-mo
+  advance(ft, t, true);
   prev = t;
 }
 
@@ -574,6 +580,26 @@ function updateHud() {
 async function boot() {
   await renderer.init(canvas);
   juice = new Juice(renderer.stage, renderer.worldLayer);
+
+  // ⚑ §6.2: the turned TALK. The sim emits (kind, line); the words live here.
+  const speechEl = document.getElementById('speech');
+  const speechWho = document.getElementById('speechwho');
+  const speechLine = document.getElementById('speechline');
+  let speechTimer = 0;
+  juice.onSpeak = (kind, line) => {
+    const rows = ELITE_LINES[kind];
+    if (!rows || !rows[line]) return;
+    speechWho.textContent = ELITE_SPEAKER[kind];
+    speechLine.textContent = rows[line].replace('{NAME}',
+      currentHero ? currentHero.name : 'stranger');
+    speechEl.classList.add('on');
+    clearTimeout(speechTimer);
+    speechTimer = setTimeout(() => speechEl.classList.remove('on'), 4200);
+  };
+  // ⚑ the bible's eliteDeath slow-mo: 0.25s at 0.35x. View-side — it scales the
+  // WALL-CLOCK feed into the accumulator, so the sim runs the same ticks in the
+  // same order, just spread over more real time. Headless runs never see it.
+  juice.onSlowMo = (sec, scale) => { sloMoT = sec; sloMoScale = scale; };
   world = newWorld();
   resize();
   renderer.paintArena(world);

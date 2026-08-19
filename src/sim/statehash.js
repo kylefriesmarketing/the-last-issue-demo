@@ -35,6 +35,10 @@ export function stateHash(world) {
   h = mix(h, world.gridUsed);
   h = mix(h, world.atkUsed);
   h = mix(h, world.flowGoal + 1);
+  h = mixF(h, world.elWreckX); h = mixF(h, world.elWreckY);
+  h = mixF(h, world.elDirX); h = mixF(h, world.elDirY);
+  h = mixF(h, world.elAux);
+  h = mix(h, world.elWreckLive | (world.elSpoke << 1) | (world.elSwatT << 8));
 
   for (let i = 0; i < world.hi; i++) {
     if (!world.alive[i]) { h = mix(h, 0x5eed); continue; }

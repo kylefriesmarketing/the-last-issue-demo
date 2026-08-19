@@ -27,8 +27,8 @@ import { findOpenNear } from './arena.js';
 import { atan2Brad } from './lut.js';
 import { seedCrowd } from './spawn.js';
 import { buildStaticField, staticSample } from './flow.js';
-import { damage } from './combat.js';
 import { wakeAround } from './run.js';
+import { placeElite, ELITES, ELITE_ORDER } from './elites.js';
 
 export const OBJ = {
   PURGE: 0, EXTRACTION: 1, HOLD: 2, SUPPLY: 3, HUNT: 4, SIGNAL: 5,
@@ -156,18 +156,11 @@ function setupCaches(world, p, T) {
   }
 }
 
+// ⚑ M5c: the hunt target is one of the five TURNED now — the placeholder
+// upscaled hollow is gone. Which one is stable per district: their district,
+// their rules, the same block always grieving the same hero.
 function setupHunt(world, p) {
-  const T = OBJ_TUNING.hunt;
-  if (!findOpenNear(world, world.px[p], world.py[p], T.minR, T.maxR)) return;
-  const id = world.spawn(TYPE.TURNED, world.openX, world.openY);
-  if (id < 0) return;
-  world.hp[id] = T.hp;
-  world.state[id] = ST.SEEK;
-  world.tier[id] = TIER.A;
-  world.gait[id] = 1;
-  world.awake[id] = 1;
-  world.huntId = id;
-  world.objTotal = 1;
+  placeElite(world, p);
 }
 
 // ---------------------------------------------------------------- update
@@ -322,40 +315,6 @@ function huntUpdate(world) {
   return true;
 }
 
-// The turned hero's own update. Not a hollow: it ignores the token pools, walks
-// straight at you, and hits hard enough that standing still is not an option.
-export function turnedUpdate(world, p) {
-  const h = world.huntId;
-  if (h < 0 || !world.alive[h]) return;
-  if (world.freezeTicks[h] > 0) return;               // integrate() holds it too
-  if (world.hitstun[h] > 0) { world.hitstun[h]--; world.vx[h] = 0; world.vy[h] = 0; return; }
-  if (world.bound[h] > 0) { world.vx[h] = 0; world.vy[h] = 0; return; }
-
-  const T = OBJ_TUNING.hunt;
-  const dx = world.px[p] - world.px[h];
-  const dy = world.py[p] - world.py[h];
-  const d = Math.sqrt(dx * dx + dy * dy) || 1;
-  world.facing[h] = atan2Brad(dy, dx);
-  if (world.cd[h] > 0) world.cd[h]--;
-
-  const reach = T.reach * SIM.BW + WORLD.AGENT_R + WORLD.PLAYER_R;
-  if (d > reach) {
-    world.vx[h] = (dx / d) * T.speed;
-    world.vy[h] = (dy / d) * T.speed;
-    return;
-  }
-
-  world.vx[h] = 0;
-  world.vy[h] = 0;
-  if (world.cd[h] > 0) return;
-  world.cd[h] = secToTicks(T.swingEvery);
-  world.turnedSwing = 8;                              // ticks the view draws the arc
-  world.emit(EV.TURNED_SWING, world.px[h], world.py[h], world.facing[h], 1, h);
-  if (world.pIframe[p] > 0 || world.pAirborne[p]) return;
-  damage(world, p, T.damage, world.px[h], world.py[h], 'heavy', 'playerHit', false);
-  world.pDamageTaken[p] += T.damage;
-}
-
 // ---------------------------------------------------------------- shared
 
 // ⚠️ Civilians have NO flow field — only the player gets one, and a second BFS for
@@ -408,9 +367,15 @@ export function objectiveLabel(world) {
     case OBJ.HOLD: return `HOLD THE SHELTER  ·  WAVE ${Math.min(total, done + 1)}/${total}`;
     case OBJ.SUPPLY: return `STRIP THE CACHES  ·  ${done}/${total}  ·  ${objectiveSeconds(world)}s`;
     case OBJ.SIGNAL: return `RECOVER THE DATA  ·  ${done}/${total}  ·  ${objectiveSeconds(world)}s`;
-    case OBJ.HUNT: return 'PUT IT DOWN';
+    case OBJ.HUNT: return huntLabel(world);
     default: return 'PURGE THE RELAY';
   }
+}
+
+function huntLabel(world) {
+  const h = world.huntId;
+  if (h < 0) return 'PUT IT DOWN';
+  return `PUT ${ELITES[ELITE_ORDER[world.arch[h]]].name} DOWN`;
 }
 
 export function objectiveSeconds(world) {
@@ -422,7 +387,7 @@ export function objectiveProgress(world) {
   if (world.objKind === OBJ.HUNT) {
     const h = world.huntId;
     if (h < 0 || !world.alive[h]) return 1;
-    return 1 - world.hp[h] / OBJ_TUNING.hunt.hp;
+    return 1 - world.hp[h] / ELITES[ELITE_ORDER[world.arch[h]]].hp;
   }
   if (world.objKind === OBJ.PURGE) {
     const r = world.relayId;

@@ -340,6 +340,37 @@ export const TIER = { A:0, B:1, C:2, DEAD:3 };
 export const STRIKEABLE = new Uint8Array([0,  0,  1,   1,    0,   0,   0,   0,    1]);
 export const BODY       = new Uint8Array([0,  0,  1,   0,    0,   0,   0,   0,    1]);
 
+// ---------- M5c: THE TURNED (§6.2) ----------
+// ⚠️ FIRST-DRAFT NUMBERS. The bible specifies the exploits, not the stats — every
+// value here was reasoned from the fodder table and the player's damage output,
+// and none of it has met a human. The EXPLOITS are the spec; the numbers are mine.
+export const ELITE = { BRICK:0, SPEEDSTER:1, BLASTER:2, WARDEN:3, STALKER:4 };
+export const ELITE_ORDER = ['brick', 'speedster', 'blaster', 'warden', 'stalker'];
+export const ELITE_VULN = 2.0;      // damage multiplier while an elite is in RECOVER
+export const ELITES = {
+  // "Throws vehicles, immune to knockback. Bait its throw into its own horde."
+  brick: { name: 'CINDERWALL', hp: 1500, speed: 2.0, reach: 2.2, swat: 24, swatEvery: 2.4,
+    throwEvery: 5.5, throwWindup: 0.9, wreckSpeed: 15, wreckRange: 20, wreckR: 2.6,
+    wreckDmg: 32, wreckCrowdDmg: 70, recoverSec: 1.8, firstIn: 2.5 },
+  // "Closes any gap instantly. It cannot steer — bait it into a wall."
+  speedster: { name: 'AFTERIMAGE', hp: 700, cruise: 4.4, orbit: 9, reach: 1.6, swat: 12,
+    swatEvery: 2.0, dashEvery: 3.4, windupSec: 0.55, dashSpeed: 15, dashRange: 17,
+    dashDmg: 20, trailDps: 24, trailSec: 1.0, stunSec: 2.4, firstIn: 2.0 },
+  // "Uncontrolled sweeping beam. The beam carves its own horde."
+  blaster: { name: 'DAWNSIGHT', hp: 950, speed: 2.4, holdAt: 8.5, reach: 1.8, swat: 14,
+    swatEvery: 2.2, sweepEvery: 7.0, windupSec: 0.8, sweepSec: 2.6,
+    sweepArc: 27307 /* 150° in brads */, beamRange: 12, beamDpsPlayer: 30,
+    beamDpsCrowd: 240, ventSec: 2.2, firstIn: 2.5 },
+  // "Throws barriers up around YOU. Break them from inside, or throw a hollow through."
+  warden: { name: 'HOUSEKEEPER', hp: 850, speed: 3.2, holdAt: 10, reach: 1.8, swat: 14,
+    swatEvery: 2.2, boxEvery: 9, windupSec: 0.7, boxDist: 2.3, barrierHp: 50,
+    barrierSec: 5, recoverSec: 1.4, firstIn: 3.0 },
+  // "Invisible, appears only to strike. The horde parts around it."
+  stalker: { name: 'QUIETUS', hp: 650, speed: 5.0, orbit: 8, reach: 1.8,
+    strikeEvery: 4.5, windupSec: 0.6, strikeDmg: 24, recoverSec: 1.5,
+    partRadius: 3.5, firstIn: 3.0 },
+};
+
 // ---------- M5: FODDER ARCHETYPES ----------
 // ⚑ §6.1: Smashers by the hundred, and a handful whose JOB is to change what you
 // are looking at. Indexed tables, because the hot loops read these per agent per
@@ -521,6 +552,8 @@ export const EV = {
   SHOT:40, TRACER:41, SHELL:42, BLAST:43, FLAME:44,
   // M5 fodder
   SCREAM:45, CLING:46, SHAKEOFF:47, CLOUD:48,
+  // M5c the turned
+  SPEAK:49, ELITE_DOWN:50, WRECK:51, SWEEP:52, BOX:53,
 };
 export const EV_CAP = 512;      // records per tick; overflow is dropped, never grown
 export const EV_STRIDE = 6;     // type, x, y, dirBrad, magnitude, subject

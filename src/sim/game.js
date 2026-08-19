@@ -30,6 +30,8 @@ export function createGame(opts) {
   const seed = (opts && opts.seed !== undefined) ? opts.seed : 1;
   const world = new World(seed);
   world.mapKey = (opts && opts.map) || 'plaza';
+  if (opts && opts.district !== undefined) world.districtIx = opts.district;
+  if (opts && opts.elite !== undefined) world.eliteForce = opts.elite;
   buildArena(world, world.mapKey);
   flowInit(world);
   setDifficulty(world, (opts && opts.difficulty) || 'normal');

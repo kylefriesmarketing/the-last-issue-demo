@@ -32,6 +32,7 @@ import { auraTick, AURA_EVERY } from './combat.js';
 import { runUpdate, relayUpdate } from './run.js';
 import { hazardUpdate, boundUpdate } from './signatures.js';
 import { shellsUpdate } from './weapons.js';
+import { eliteBarriersUpdate } from './elites.js';
 import { barriersUpdate } from './hero.js';
 
 const KB_DECAY = KNOCKBACK.DECAY_PER_TICK * SIM.BW;
@@ -87,6 +88,7 @@ export function step(world) {
   }
   hazardUpdate(world);
   shellsUpdate(world);
+  eliteBarriersUpdate(world);
   boundUpdate(world);
   barriersUpdate(world);
   relayUpdate(world);
