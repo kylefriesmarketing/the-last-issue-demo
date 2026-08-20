@@ -28,15 +28,27 @@ export class Camera {
   }
 
   // dt is real time. Runs every rendered frame, not every sim tick.
-  update(world, dt, aimX, aimY) {
-    const px = world.px[0];
-    const py = world.py[0];
+  //
+  // ⚑ CO-OP: every client has its own screen, so every client's camera follows
+  // its OWN seat. There is deliberately no shared frame that tries to hold four
+  // heroes at once — a zoom-to-fit camera in a 100-unit arena either pins the
+  // party together (removing the reason to split up) or zooms out until the
+  // hollows are three pixels wide. The teammate arrows do the job instead.
+  update(world, dt, aimX, aimY, seat) {
+    const me = seat || 0;
+    const px = world.px[me];
+    const py = world.py[me];
 
-    // crowd centroid, tier A only — the ones on screen are the ones that matter
+    // crowd centroid, tier A only — the ones on screen are the ones that matter.
+    // In co-op it is narrowed further to the hollows that are coming for ME:
+    // a teammate's brawl 40 units away is tier A too, and averaging it in drags
+    // the frame off the fight the player is actually in.
+    const multi = world.playerCount > 1;
     let sx = 0, sy = 0, n = 0;
     for (let i = 0; i < world.hi; i++) {
       if (!world.alive[i] || world.type[i] !== TYPE.HOLLOW) continue;
       if (world.tier[i] !== 0) continue;
+      if (multi && world.target[i] !== me) continue;
       sx += world.px[i]; sy += world.py[i]; n++;
     }
     if (!this.init) {

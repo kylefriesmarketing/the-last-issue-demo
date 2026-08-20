@@ -24,6 +24,7 @@ import { rngRange, rngNext } from './rng.js';
 import { spawnFodder } from './spawn.js';
 import { wakeAround } from './run.js';
 import { hasFlag } from './stats.js';
+import { targetOf } from './step.js';
 
 const WINDUP_TICKS = f60ToTicks(TELEGRAPH_F60.crowdMelee);      // 7
 const ACTIVE_TICKS = f60ToTicks(ENCOUNTER.ATTACK_ACTIVE_F60);   // 3
@@ -43,11 +44,10 @@ export function crowdUpdate(world, playerId) {
   // ⚑ Stigma 25 SCENT: "hollows track you across the whole district". That line is
   // only a stigma if the DEFAULT is that they don't — so a hollow past AGGRO.RADIUS
   // has not noticed you and stands where it is until noise or proximity wakes it.
-  const scent = hasFlag(world, playerId, FLAG.SCENT);
+  // CO-OP: SCENT is per-hero, so it is read inside the loop against whichever
+  // hero the hollow is actually coming for.
   const aggro2 = AGGRO.RADIUS * AGGRO.RADIUS;
-  const px = world.px[playerId];
-  const py = world.py[playerId];
-  const face = world.facing[playerId];
+  const multi = world.playerCount > 1;
   const attackR = TOKENS.RING.attack * SIM.BW;
   const loiterR = TOKENS.RING.loiter * SIM.BW;
   const dt = 1 / SIM.TICK_HZ;
@@ -56,6 +56,12 @@ export function crowdUpdate(world, playerId) {
     if (!world.alive[i] || world.type[i] !== TYPE.HOLLOW) continue;
     if (world.freezeTicks[i] > 0) { world.freezeTicks[i]--; continue; }
     const st = world.state[i];
+    // CO-OP: rebind "the player" for this agent to the hero it is hunting.
+    const playerId = multi ? targetOf(world, i) : 0;
+    const px = world.px[playerId];
+    const py = world.py[playerId];
+    const face = world.facing[playerId];
+    const scent = hasFlag(world, playerId, FLAG.SCENT);
 
     // ---- states that own their own motion ----
     if (st === ST.GRABBED) continue;                 // the carrier moves it
@@ -213,8 +219,7 @@ export function crowdUpdate(world, playerId) {
 // The far crowd, round-robin at LOD.C_HZ. Coarse position only: no separation,
 // no ring logic, no attack machine. They are walking to the party.
 export function crowdCoarse(world, playerId, slot, slots) {
-  const px = world.px[playerId];
-  const py = world.py[playerId];
+  const multi = world.playerCount > 1;
   for (let i = slot; i < world.hi; i += slots) {
     if (!world.alive[i] || world.type[i] !== TYPE.HOLLOW) continue;
     if (world.tier[i] !== TIER.C) continue;
@@ -225,7 +230,8 @@ export function crowdCoarse(world, playerId, slot, slots) {
     if (siege(world, i, 1 / LOD.C_HZ)) continue;
     // velocity persists between visits, so they walk at normal speed on a stale
     // heading rather than teleporting in bursts.
-    steerFlow(world, i, px, py, 1);
+    const t = multi ? targetOf(world, i) : playerId;
+    steerFlow(world, i, world.px[t], world.py[t], 1);
   }
 }
 
@@ -256,8 +262,9 @@ function siege(world, i, dt) {
   const sdx = world.px[s] - world.px[i];
   const sdy = world.py[s] - world.py[i];
   const sd2 = sdx * sdx + sdy * sdy;
-  const pdx = world.px[0] - world.px[i];
-  const pdy = world.py[0] - world.py[i];
+  const t = targetOf(world, i);
+  const pdx = world.px[t] - world.px[i];
+  const pdy = world.py[t] - world.py[i];
   if (sd2 >= pdx * pdx + pdy * pdy) return false;      // the hero is nearer: normal rules
 
   const sd = Math.sqrt(sd2);
@@ -273,8 +280,9 @@ const CHORUS_FAR = 11;              // farther than this, it creeps in
 const SCREAM_RANGE = 15;            // it only screams when you can hear it coming
 
 function releaseAllTokens(world, i) {
-  world.gridUsed -= world.gridTok[i];
-  world.atkUsed -= world.atkTok[i];
+  const own = targetOf(world, i);
+  world.gridUsedP[own] -= world.gridTok[i];
+  world.atkUsedP[own] -= world.atkTok[i];
   world.gridTok[i] = 0;
   world.atkTok[i] = 0;
   world.tokHold[i] = 0;

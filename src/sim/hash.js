@@ -68,13 +68,26 @@ export function rebuildHash(world, focusX, focusY) {
     const n = cellStart[c + 1] - s;
     if (n <= CELL_CAP) continue;
     overfull++;
+    // ⚑ CO-OP: judge the cell against whichever hero is nearest to IT. A cell is
+    // two world units across, so every member answers the same question — one
+    // lookup per over-full cell, not per member.
+    let fx = focusX, fy = focusY;
+    if (world.playerCount > 1) {
+      const ax = px[items[s]], ay = py[items[s]];
+      let bd2 = Infinity;
+      for (let q = 0; q < world.playerCount; q++) {
+        if (world.hp[q] <= 0) continue;
+        const d = (px[q] - ax) * (px[q] - ax) + (py[q] - ay) * (py[q] - ay);
+        if (d < bd2) { bd2 = d; fx = px[q]; fy = py[q]; }
+      }
+    }
     for (let k = 0; k < CELL_CAP; k++) {
       let best = k;
       const bi = items[s + k];
-      let bd = (px[bi] - focusX) * (px[bi] - focusX) + (py[bi] - focusY) * (py[bi] - focusY);
+      let bd = (px[bi] - fx) * (px[bi] - fx) + (py[bi] - fy) * (py[bi] - fy);
       for (let m = k + 1; m < n; m++) {
         const id = items[s + m];
-        const d = (px[id] - focusX) * (px[id] - focusX) + (py[id] - focusY) * (py[id] - focusY);
+        const d = (px[id] - fx) * (px[id] - fx) + (py[id] - fy) * (py[id] - fy);
         if (d < bd) { bd = d; best = m; }
       }
       if (best !== k) {

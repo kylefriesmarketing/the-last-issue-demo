@@ -25,6 +25,7 @@ import { wakeAround } from './run.js';
 import { shatter, lightCloud } from './signatures.js';
 import { stampEliteBarrier } from './barrierstamp.js';
 import { PA } from './world.js';
+import { targetOf } from './step.js';
 
 const PA_DEAD = PA.DEAD;
 
@@ -158,8 +159,11 @@ export function damage(world, victim, amount, srcX, srcY, kbKey, hitstopKey, fin
       world.type[victim] === TYPE.BARRIER;
     if (!eliteNoKb &&
         world.state[victim] !== ST.THROWN && world.state[victim] !== ST.GRABBED) {
+      // CO-OP: bend the launch toward whoever is actually FIGHTING this thing —
+      // "screen-inward" with four cameras means "toward its own hero".
+      const focus = by >= 0 && by < world.playerCount ? by : targetOf(world, victim);
       strikeAssist(world, nx, ny, world.px[victim], world.py[victim],
-        world.px[0], world.py[0], KNOCKBACK.STRIKE_ASSIST_K);
+        world.px[focus], world.py[focus], KNOCKBACK.STRIKE_ASSIST_K);
       const kbMul = by >= 0 ? stat(world, by, STAT.KNOCKBACK_MUL) : 1;
       applyKnockback(world, victim, kbKey, world.saX, world.saY, kbMul);
     }

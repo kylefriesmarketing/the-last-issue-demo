@@ -19,7 +19,7 @@ import {
   Application, Container, Sprite, ParticleContainer, Particle,
   RenderTexture, Texture, Graphics,
 } from '../../lib/pixi.min.mjs';
-import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH } from '../sim/tuning.js';
+import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH, COOP } from '../sim/tuning.js';
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
@@ -29,6 +29,10 @@ const GROUND_PX = 2048;
 const G_SCALE = GROUND_PX / WORLD.SIZE;          // 21.33 px per world unit
 const HOLLOW_SCALE = 1.9 / 64;
 const PLAYER_SCALE = 2.7 / 64;
+// ⚑ CO-OP seat colours. Gold is the LOCAL hero and is never handed to a
+// teammate, so "the gold one is me" holds on every screen in the room.
+const SEAT_TINT = [0x7fe2ff, 0xff8fd0, 0x9dff8f, 0xffd27f];
+const REVIVE_TICKS = Math.round(COOP.REVIVE_SEC * SIM.TICK_HZ);
 const TAU = Math.PI * 2;
 
 // State colours. This is the cheapest and highest-value readability investment in
@@ -161,6 +165,13 @@ export class Renderer {
     this.playerSprite.anchor.set(0.5);
     this.playerSprite.scale.set(PLAYER_SCALE);
     this.actors.addChild(this.playerSprite);
+
+    // ⚑ CO-OP. Teammates are built lazily on the first frame that needs them, so
+    // a solo run allocates none of this and draws exactly what it drew before.
+    this.seat = 0;
+    this.mates = [];
+    this.mateFx = new Graphics();
+    this.actors.addChild(this.mateFx);
 
     // pooled particles for the crowd, one per possible agent
     this.pool = [];
@@ -402,6 +413,100 @@ export class Renderer {
 
   // ---- the frame ---------------------------------------------------------
 
+  // ⚑ CO-OP. The other heroes, their state, and where they are when they are
+  // off-screen. Deliberately NOT paperdolled: the costume compositor bakes one
+  // canvas per hero and four of them is four texture uploads for figures the
+  // player mostly sees as a coloured blob at the edge of the frame. Seat colour
+  // + silhouette is what actually has to read at a glance.
+  drawMates(world, alpha, cam) {
+    const g = this.mateFx;
+    g.clear();
+    const n = world.playerCount;
+    if (n < 2) {
+      for (const m of this.mates) { m.body.visible = false; m.ring.visible = false; }
+      return;
+    }
+    const me = this.seat;
+    const halfW = this.app.renderer.width * 0.5 / cam.zoom;
+    const halfH = this.app.renderer.height * 0.5 / cam.zoom;
+
+    for (let p = 0; p < n; p++) {
+      if (p === me) continue;
+      let m = this.mates[p];
+      if (!m) {
+        const ring = new Sprite(F.puff);
+        ring.anchor.set(0.5);
+        ring.scale.set(PLAYER_SCALE * 2.1);
+        ring.tint = 0x000000;
+        ring.alpha = 0.5;
+        this.actors.addChild(ring);
+        const body = new Sprite(F.player0);
+        body.anchor.set(0.5);
+        body.scale.set(PLAYER_SCALE);
+        this.actors.addChild(body);
+        m = { body, ring };
+        this.mates[p] = m;
+      }
+      const x = world.ppx[p] + (world.px[p] - world.ppx[p]) * alpha;
+      const y = world.ppy[p] + (world.py[p] - world.ppy[p]) * alpha;
+      const down = world.hp[p] <= 0;
+      const a0 = world.pfacing[p];
+      let d = ((world.facing[p] - a0) & 0xffff);
+      if (d > 32768) d -= 65536;
+
+      m.body.visible = true;
+      m.ring.visible = !down;
+      m.body.position.set(x, y);
+      m.ring.position.set(x, y);
+      m.body.rotation = (a0 + d * alpha) * (TAU / 65536);
+      const act = world.pAction[p];
+      if (down) m.body.texture = F.playerCarry;
+      else if (act === PA.WINDUP || act === PA.THROW_WINDUP || act === PA.GRAB_WINDUP) m.body.texture = F.playerWind;
+      else if (act === PA.ACTIVE || act === PA.CHARGE) m.body.texture = F.playerSwing;
+      else m.body.texture = (world.tick & 8) ? F.player1 : F.player0;
+      const seatTint = SEAT_TINT[p & 3];
+      m.body.tint = down ? 0x6a3b3b
+        : (world.pIframe[p] > 0 && (world.tick & 1)) ? 0xffffff : seatTint;
+      m.body.alpha = down ? 0.75 : 1;
+
+      // a downed teammate is the loudest thing on the board: a pulsing ring, and
+      // an arc that fills as somebody picks them up
+      if (down) {
+        const pulse = 0.5 + 0.5 * Math.sin(world.tick * 0.18);
+        g.circle(x, y, 1.1 + pulse * 0.25).stroke({ width: 0.09, color: 0xff5545, alpha: 0.5 + pulse * 0.4 });
+        const f = Math.min(1, world.pRevive[p] / Math.max(1, REVIVE_TICKS));
+        if (f > 0) {
+          g.arc(x, y, 1.45, -Math.PI / 2, -Math.PI / 2 + TAU * f)
+            .stroke({ width: 0.16, color: 0x8ce0ff, alpha: 0.95 });
+        }
+      } else {
+        g.circle(x, y, 0.95).stroke({ width: 0.07, color: seatTint, alpha: 0.55 });
+        // health pip under the feet — thin, so it never competes with the hero
+        const hf = Math.max(0, world.hp[p]) / Math.max(1, world.pMaxHp[p]);
+        g.rect(x - 0.7, y + 1.05, 1.4, 0.14).fill({ color: 0x000000, alpha: 0.5 });
+        g.rect(x - 0.7, y + 1.05, 1.4 * hf, 0.14).fill({ color: hf > 0.35 ? seatTint : 0xff5545, alpha: 0.95 });
+      }
+
+      // ⚠️ off-screen teammates get an EDGE MARKER. Without it a co-op player has
+      // no idea a teammate is down two streets away, and the revive window is the
+      // one thing in the mode that is time-critical.
+      const dx = x - cam.x;
+      const dy = y - cam.y;
+      if (Math.abs(dx) > halfW - 1.2 || Math.abs(dy) > halfH - 1.2) {
+        const cx = Math.max(-halfW + 1.2, Math.min(halfW - 1.2, dx));
+        const cy = Math.max(-halfH + 1.2, Math.min(halfH - 1.2, dy));
+        const ex = cam.x + cx;
+        const ey = cam.y + cy;
+        const ang = Math.atan2(dy, dx);
+        const col = down ? 0xff5545 : seatTint;
+        g.moveTo(ex + Math.cos(ang) * 0.85, ey + Math.sin(ang) * 0.85);
+        g.lineTo(ex + Math.cos(ang + 2.5) * 0.6, ey + Math.sin(ang + 2.5) * 0.6);
+        g.lineTo(ex + Math.cos(ang - 2.5) * 0.6, ey + Math.sin(ang - 2.5) * 0.6);
+        g.fill({ color: col, alpha: down ? 0.95 : 0.7 });
+      }
+    }
+  }
+
   frame(world, alpha, cam, juice) {
     const kids = this.hollows.particleChildren;
     kids.length = 0;
@@ -489,6 +594,8 @@ export class Renderer {
     this.playerRing.position.set(pl.x, pl.y);
     this.playerHalo.position.set(pl.x, pl.y);
     this.playerHalo.tint = this.heroPalette ? this.heroPalette.a : 0xffcf5c;
+
+    this.drawMates(world, alpha, cam);
 
     if (this.rings.visible) {
       this.rings.clear();

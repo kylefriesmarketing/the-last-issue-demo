@@ -20,6 +20,7 @@
 
 import { TOKENS, TYPE, ST, SIM, ARCH, ARCH_GRIDW, ARCH_ATKW, msToTicks } from './tuning.js';
 import { atan2Brad, bradDelta } from './lut.js';
+import { targetOf } from './step.js';
 
 const K = 64;                                    // candidates considered per rescore
 const RESCORE_TICKS = Math.round(SIM.TICK_HZ / TOKENS.RESCORE_HZ);
@@ -47,58 +48,81 @@ export function tokenUpdate(world, playerId) {
   //    maintained by increments — the same reasoning as the token pools. A pin
   //    counter that leaks by one leaves the hero permanently slowed, and nothing
   //    on screen would ever say why.
-  let gridUsed = 0;
-  let atkUsed = 0;
-  let pins = 0;
+  // CO-OP: recount every hero's pools and pins from ground truth — same
+  // reasoning as the solo version. A counter that leaks by one on ONE seat makes
+  // that seat's horde go permanently passive, and nothing on screen says why.
+  const np = world.playerCount;
+  world.gridUsedP.fill(0);
+  world.atkUsedP.fill(0);
+  for (let q = 0; q < np; q++) world.pPins[q] = 0;
   for (let i = 0; i < hi; i++) {
     if (!alive[i] || type[i] !== TYPE.HOLLOW) continue;
-    if (state[i] === ST.CLING) pins++;
+    const t = targetOf(world, i);
+    if (state[i] === ST.CLING) world.pPins[t]++;
     if (world.tokHold[i] > 0) {
       world.tokHold[i]--;
       if (world.tokHold[i] === 0) { world.gridTok[i] = 0; world.atkTok[i] = 0; }
     }
-    gridUsed += world.gridTok[i];
-    atkUsed += world.atkTok[i];
+    world.gridUsedP[t] += world.gridTok[i];
+    world.atkUsedP[t] += world.atkTok[i];
   }
-  world.pPins[playerId] = pins;
-  if (pins === 0) world.pShake[playerId] = 0;
+  for (let q = 0; q < np; q++) if (world.pPins[q] === 0) world.pShake[q] = 0;
 
-  if (world.globalAtkCd > 0) world.globalAtkCd--;
-  for (let a = 0; a < world.archCd.length; a++) if (world.archCd[a] > 0) world.archCd[a]--;
+  for (let q = 0; q < world.playerCount; q++) {
+    if (world.globalAtkCdP[q] > 0) world.globalAtkCdP[q]--;
+    const base = q * 32;
+    for (let a = 0; a < 32; a++) if (world.archCdP[base + a] > 0) world.archCdP[base + a]--;
+  }
 
   // 2. revoke from anyone who wandered out of the approach ring or can no longer
   //    use the slot. Holding a grid slot from four body widths away is how a
   //    horde ends up with a static, silent front rank.
-  const px = world.px[playerId];
-  const py = world.py[playerId];
   const loiter = TOKENS.RING.loiter * SIM.BW;
   const loiter2 = loiter * loiter;
   for (let i = 0; i < hi; i++) {
     if (!alive[i] || type[i] !== TYPE.HOLLOW) continue;
     if (!world.gridTok[i] && !world.atkTok[i]) continue;
     if (world.tokHold[i] > 0) continue;
-    const dx = world.px[i] - px;
-    const dy = world.py[i] - py;
+    const own = targetOf(world, i);
+    const dx = world.px[i] - world.px[own];
+    const dy = world.py[i] - world.py[own];
     const st = state[i];
     const gone = (dx * dx + dy * dy) > loiter2 ||
       st === ST.GRABBED || st === ST.THROWN || st === ST.TUMBLE || st === ST.DEAD;
     if (gone) {
-      gridUsed -= world.gridTok[i];
-      atkUsed -= world.atkTok[i];
+      const t = targetOf(world, i);
+      world.gridUsedP[t] -= world.gridTok[i];
+      world.atkUsedP[t] -= world.atkTok[i];
       releaseTokens(world, i);
     }
   }
 
-  world.gridUsed = gridUsed;
-  world.atkUsed = atkUsed;
+  // the HUD reads these two; the pools that MATTER are the per-hero arrays
+  world.gridUsed = world.gridUsedP[playerId];
+  world.atkUsed = world.atkUsedP[playerId];
 
   // 3. rescore twice a second (⚑ RESCORE_HZ 2)
   world.rescoreT--;
   if (world.rescoreT > 0) return;
   world.rescoreT = RESCORE_TICKS;
 
+  // CO-OP: score a ring for EVERY hero, in id order.
+  for (let q = 0; q < np; q++) {
+    if (world.hp[q] <= 0) continue;
+    rescoreFor(world, q);
+  }
+}
+
+function rescoreFor(world, playerId) {
+  const hi = world.hi;
+  const alive = world.alive;
+  const type = world.type;
+  const state = world.state;
+  const px = world.px[playerId];
+  const py = world.py[playerId];
+
   // the cheapest candidate weighs 2; if even that can't fit, skip the scan
-  if (world.gridUsed + 2 > world.gridCap) return;
+  if (world.gridUsedP[playerId] + 2 > world.gridCap) return;
 
   const face = world.facing[playerId];
   const approach = TOKENS.RING.approach * SIM.BW;
@@ -116,6 +140,7 @@ export function tokenUpdate(world, playerId) {
     // attached clinger already IS its attack.
     if (st === ST.HITSTUN || st === ST.GRABBED || st === ST.THROWN || st === ST.TUMBLE ||
         st === ST.CLING || world.arch[i] === ARCH.CHORUS) continue;
+    if (targetOf(world, i) !== playerId) continue;   // CO-OP: this hero's ring only
     if (world.hitstun[i] > 0 || world.cd[i] > 0 || world.bound[i] > 0) continue;
     const dx = world.px[i] - px;
     const dy = world.py[i] - py;
@@ -149,9 +174,9 @@ export function tokenUpdate(world, playerId) {
     // weighs 2, so the same grid budget admits fewer of the heavy things — the
     // pressure composition changes without a single behaviour flag.
     const wGrid = ARCH_GRIDW[world.arch[id]];
-    if (world.gridUsed + wGrid > world.gridCap) continue;
+    if (world.gridUsedP[playerId] + wGrid > world.gridCap) continue;
     world.gridTok[id] = wGrid;
-    world.gridUsed += wGrid;
+    world.gridUsedP[playerId] += wGrid;
     world.state[id] = ST.APPROACH;
   }
 }
@@ -170,28 +195,31 @@ export function tokenUpdate(world, playerId) {
 // swing variants, so identical swings still can't stack up, and the 220ms global
 // floor becomes the binding constraint again, which is what it is for.
 export function tryLaunch(world, id, archetype, variant) {
-  if (world.globalAtkCd > 0) return false;
+  // ⚑ CO-OP: every clock in here belongs to the hero being attacked. See the
+  // note in World — sharing them made one seat's ring silent.
+  const own = targetOf(world, id);
+  if (world.globalAtkCdP[own] > 0) return false;
   // ⚠️ the anti-sync slot is now keyed by the FODDER archetype, not the caller's
   // constant — five archetypes × 4 variants fits the same 32-entry table
-  const slot = (world.arch[id] << 2) | (variant & 3);
-  if (world.archCd[slot] > 0) return false;
+  const slot = own * 32 + ((world.arch[id] << 2) | (variant & 3));
+  if (world.archCdP[slot] > 0) return false;
   const wAtk = ARCH_ATKW[world.arch[id]];
-  if (world.atkUsed + wAtk > world.atkCap) return false;
+  if (world.atkUsedP[own] + wAtk > world.atkCap) return false;
   void archetype;
 
   // ⚑ RELEASE_ON_LAUNCH: the grid slot frees the instant the swing starts, so the
   // front rank rotates continuously instead of standing there.
-  world.gridUsed -= world.gridTok[id];
+  world.gridUsedP[own] -= world.gridTok[id];
   world.gridTok[id] = 0;
   world.atkTok[id] = wAtk;
-  world.atkUsed += wAtk;
-  world.globalAtkCd = msToTicks(TOKENS.COOLDOWN.globalMs);
-  world.archCd[slot] = msToTicks(TOKENS.COOLDOWN.perArchetypeMs);
+  world.atkUsedP[own] += wAtk;
+  world.globalAtkCdP[own] = msToTicks(TOKENS.COOLDOWN.globalMs);
+  world.archCdP[slot] = msToTicks(TOKENS.COOLDOWN.perArchetypeMs);
   return true;
 }
 
 export function endAttack(world, id, cooldownTicks) {
-  world.atkUsed -= world.atkTok[id];
+  world.atkUsedP[targetOf(world, id)] -= world.atkTok[id];
   world.atkTok[id] = 0;
   world.cd[id] = cooldownTicks;
 }
@@ -199,8 +227,9 @@ export function endAttack(world, id, cooldownTicks) {
 // Grabbing releases the victim's tokens instantly — grabbing is how the player
 // manually reduces incoming pressure. ⚑ GRAB_RELEASES_TOKEN.
 export function stealTokens(world, id) {
-  world.gridUsed -= world.gridTok[id];
-  world.atkUsed -= world.atkTok[id];
+  const own = targetOf(world, id);
+  world.gridUsedP[own] -= world.gridTok[id];
+  world.atkUsedP[own] -= world.atkTok[id];
   releaseTokens(world, id);
 }
 

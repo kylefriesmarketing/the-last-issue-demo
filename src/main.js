@@ -8,7 +8,7 @@
 // Mean frame time cannot see that. p99 can.
 
 import { SIM, DT, ENCOUNTER } from './sim/tuning.js';
-import { createGame, setInput } from './sim/game.js';
+import { createGame, applyInput } from './sim/game.js';
 import { step } from './sim/step.js';
 import { arenaStart, startY } from './sim/arena.js';
 import { seedCrowd, seedCrowdMixed } from './sim/spawn.js';
@@ -20,7 +20,11 @@ import { Juice, pumpEvents } from './view/juice.js';
 import { Sfx } from './audio/sfx.js';
 import { Music } from './audio/music.js';
 import { PHASE, runReport } from './sim/run.js';
-import { takeCard, buildSummary, addCorruption } from './sim/mutations.js';
+import { takeCard, buildSummary, addCorruption, rollOffer } from './sim/mutations.js';
+import {
+  hostRoom, joinRoom, packInput, unpackInput, MAX_SEATS, COOP_HALF_DIAG,
+} from './net/net.js';
+import { stateHash } from './sim/statehash.js';
 import { ALL, GRADE_NAME, SLOT_NAME, FUSION_START } from './sim/cards.js';
 import { stat } from './sim/stats.js';
 import { STAT, MISSION, TYPE } from './sim/tuning.js';
@@ -46,6 +50,23 @@ const perfEl = document.getElementById('perf');
 const titleEl = document.getElementById('title');
 const hpEl = document.getElementById('hpfill');
 const kitEl = document.getElementById('kit');
+const partyEl = document.getElementById('party');
+const coopBtn = document.getElementById('coopbtn');
+const skipEl = document.getElementById('skip');
+
+// ⚑ CO-OP. Which seat this browser is driving. Solo is always 0, and every
+// read of "the player" in this file goes through it — a stray world.px[0] in the
+// view layer is how a guest ends up watching the host's hero with their own HUD.
+let mySeat = 0;
+function setSeat(p) { mySeat = p; renderer.seat = p; }
+
+// ⚑ CO-OP state. `net` is null for every solo run and every existing code path
+// checks it, so the single-player game is exactly the game it was.
+let net = null;              // { L, room, role, seats, deal }
+const netQ = [];               // commands the UI raised this frame
+let netOver = false;
+const netScratch = { mx: 0, my: 0, ax: 0, ay: 0, attack: 0, grab: 0, charge: 0, held: 0, sig: 0 };
+const SEAT_COLOR = ['#7fe2ff', '#ff8fd0', '#9dff8f', '#ffd27f'];
 
 const renderer = new Renderer();
 const cam = new Camera();
@@ -59,10 +80,10 @@ let paused = false;
 // reaches back into the run through explicit hooks so meta/ never imports sim/.
 const mapUI = new MapUI((i, missionKey, mapKey) => onDistrict(i, missionKey, mapKey));
 mapUI.setHooks({
-  hp: () => (carry ? carry.hp : (world ? world.hp[0] : 0)),
-  maxHp: () => (carry ? carry.maxHp : (world ? world.pMaxHp[0] : 0)),
+  hp: () => (carry ? carry.hp : (world ? world.hp[mySeat] : 0)),
+  maxHp: () => (carry ? carry.maxHp : (world ? world.pMaxHp[mySeat] : 0)),
   corruption: () => (carry ? carry.corruption : 0),
-  salvage: () => (carry ? carry.salvage : (world ? world.pSalvage[0] : 0)),
+  salvage: () => (carry ? carry.salvage : (world ? world.pSalvage[mySeat] : 0)),
   spend: (n) => { if (carry) carry.salvage -= n; },
   heal: (n) => { if (carry) carry.hp = Math.min(carry.maxHp, carry.hp + n); },
   cleanse: (n) => { if (carry) carry.corruption = Math.max(0, carry.corruption - n); },
@@ -74,7 +95,6 @@ mapUI.setHooks({
 const keys = Object.create(null);
 let mouseX = 0, mouseY = 0;
 const press = { attack: 0, grab: 0, charge: 0, signature: 0 };
-const INP_STRIDE = 9;
 
 addEventListener('keydown', (e) => {
   if (e.repeat) return;
@@ -145,18 +165,28 @@ function readInput() {
     // aim: from the player's screen position toward the cursor
     const w = renderer.app.renderer.width;
     const h = renderer.app.renderer.height;
-    ax = mouseX - w * 0.5 - (world.px[0] - cam.x) * cam.zoom;
-    ay = mouseY - h * 0.5 - (world.py[0] - cam.y) * cam.zoom;
+    ax = mouseX - w * 0.5 - (world.px[mySeat] - cam.x) * cam.zoom;
+    ay = mouseY - h * 0.5 - (world.py[mySeat] - cam.y) * cam.zoom;
     const al = Math.hypot(ax, ay);
     if (al > 4) { ax /= al; ay /= al; } else { ax = 0; ay = 0; }
   }
 
-  setInput(world, 0, mx, my, ax, ay, press.attack, press.grab, press.charge);
-  const o = INP_STRIDE * 0;
-  world.input[o + 7] = (attackDownAt > 0 || keys.KeyE) ? 1 : 0;   // ATTACK_HELD — BEAM
-  if (press.signature) world.input[o + 8] = 1;                    // SIGNATURE
+  // ⚑ CO-OP: in a networked run the loop does NOT apply this directly — it hands
+  // the frame to the lockstep, which applies the host's echo. readInput() returns
+  // it so both paths can share one reader.
+  const held = (attackDownAt > 0 || keys.KeyE) ? 1 : 0;
+  const sig = press.signature ? 1 : 0;
+  const frameIn = {
+    mx, my, ax, ay,
+    attack: press.attack ? 1 : 0,
+    grab: press.grab ? 1 : 0,
+    charge: press.charge ? 1 : 0,
+    held,
+    sig,
+  };
+  if (!net) applyInput(world, mySeat, frameIn);
   press.attack = 0; press.grab = 0; press.charge = 0; press.signature = 0;
-  return { ax, ay };
+  return { ax, ay, frameIn };
 }
 
 // ---- setup ---------------------------------------------------------------
@@ -164,7 +194,7 @@ function readInput() {
 function setPopulation(n) {
   if (!world) return;
   world.directorForce = n;
-  if (world.count < n) seedCrowd(world, n - world.count, world.px[0], world.py[0], 14, 34);
+  if (world.count < n) seedCrowd(world, n - world.count, world.px[mySeat], world.py[mySeat], 14, 34);
 }
 
 let currentHero = null;
@@ -201,17 +231,21 @@ function newWorld(mapKey, objective) {
 
 function restart(mapKey, objective) {
   hideOverlays();
+  coopBtn.classList.remove('on');
   world = newWorld(mapKey, objective);
   renderer.paintArena(world);
   cam.init = false;
   acc = 0;
-  hpEl.style.width = `${(world.hp[0] / world.pMaxHp[0]) * 100}%`;
+  hpEl.style.width = `${(world.hp[mySeat] / world.pMaxHp[mySeat]) * 100}%`;
 }
 
 function resize() {
   const w = innerWidth, h = innerHeight;
   renderer.resize(w, h);
-  if (world) world.viewHalfDiag = Math.hypot(w, h) * 0.5 / cam.zoom;
+  // ⚠️ NOT in co-op. viewHalfDiag drives the LOD tiering, which is sim state —
+  // letting the window decide it means two players at different resolutions run
+  // different simulations. See COOP_HALF_DIAG in net.js.
+  if (world && !net) world.viewHalfDiag = Math.hypot(w, h) * 0.5 / cam.zoom;
 }
 addEventListener('resize', resize);
 
@@ -234,6 +268,7 @@ let lastRenderHold = -99;
 // tool pane has suspended rAF. Deliberately the only place the frame is defined:
 // a system added here cannot be missing from the harness.
 function advance(frameTime, t, draw) {
+  if (net) { advanceNet(frameTime, t, draw); return; }
   const t0 = performance.now();
 
   // Sub-tick hit-stop. 30Hz cannot express a 33ms freeze, so the RENDER scope
@@ -271,7 +306,7 @@ function advance(frameTime, t, draw) {
     }
     if (steps === SIM.MAX_STEPS) acc = 0;                   // we are behind; do not bank it
 
-    cam.update(world, frameTime, aim.ax, aim.ay);
+    cam.update(world, frameTime, aim.ax, aim.ay, mySeat);
     const moved = Math.hypot(cam.x - lastCamX, cam.y - lastCamY);
     if (moved > worstCam) worstCam = moved;
     lastCamX = cam.x; lastCamY = cam.y;
@@ -295,6 +330,147 @@ function advance(frameTime, t, draw) {
   frameSamples[frameI++ % frameSamples.length] = performance.now() - t0;
   hudT += frameTime;
   if (hudT > 0.2) { hudT = 0; updateHud(); }
+}
+
+// ⚑ CO-OP frame. The difference from the solo path is only WHERE input comes
+// from: the sim is not allowed to advance until the host's canonical set for
+// this tick has arrived, so every machine executes the same inputs at the same
+// tick. A stall here is honest — it means somebody's packet is late, and running
+// ahead would be a desync rather than a smoother frame.
+function advanceNet(frameTime, t, draw) {
+  const t0 = performance.now();
+  acc += frameTime;
+  const aim = readInput();
+  const f = aim.frameIn;
+
+  let steps = 0;
+  while (acc >= DT && steps < SIM.MAX_STEPS) {
+    if (!net.L.canStep()) { net.stalls++; break; }
+    net.L.queue(['i', packInput(f)]);
+    // ⚠️ the one-shot bits fire ONCE. readInput runs per FRAME; a frame that
+    // runs two ticks would otherwise queue the same click twice and swing twice.
+    f.attack = 0; f.grab = 0; f.charge = 0; f.sig = 0;
+    for (const c of netQ) net.L.queue(c);
+    netQ.length = 0;
+    net.L.flush();
+    net.L.execTick(netSink);
+    acc -= DT;
+    steps++;
+  }
+  if (steps === SIM.MAX_STEPS) acc = 0;
+
+  if (world.phase !== PHASE.MISSION && !overlayShown && !netOver) showOverlayFor(world.phase);
+
+  cam.update(world, frameTime, aim.ax, aim.ay, mySeat);
+  juice.update(frameTime, world.globalFreeze > 0);
+  sfx.setListener(cam.x, cam.y);
+  sfx.flush();
+  music.update(world.dirPhase, sfx.busy());
+
+  lastAlpha = Math.min(1, acc / DT);
+  if (draw !== false) renderer.frame(world, lastAlpha, cam, juice);
+  frameSamples[frameI++ % frameSamples.length] = performance.now() - t0;
+  hudT += frameTime;
+  if (hudT > 0.2) { hudT = 0; updateHud(); updateParty(); }
+}
+
+// The adapter between the lockstep and this game. `world` is read live, not
+// captured, because a mission change REPLACES it mid-tick.
+const netSink = {
+  apply(seat, cmd) {
+    if (cmd[0] === 'i') { unpackInput(cmd[1], netScratch); applyInput(world, seat, netScratch); }
+    else if (cmd[0] === 'c') netTakeCard(seat, cmd[1], cmd[2]);
+  },
+  step() {
+    // ⚠️ The world FREEZES during an offer instead of the loop stopping. Every
+    // client sees the phase flip on the same tick (it is sim state), so they all
+    // freeze together and the wire keeps carrying card picks. Stopping the loop
+    // instead would stop the wire, and the room would deadlock on the first card.
+    if (world.phase !== PHASE.MISSION) return;
+    world.copyStateToPrev();
+    step(world);
+    pumpEvents(world, juice, sfx, performance.now() / 1000, stampCorpse);
+    world.evReset();
+  },
+  hash() { return stateHash(world); },
+};
+
+// A card taken in co-op. Only the seat whose turn it is may pick, and the check
+// runs on EVERY client, not just the picker's — a hacked or lagged client that
+// sends out of turn is ignored identically everywhere, so it cannot desync.
+function netTakeCard(seat, cardIndex, offerSlot) {
+  if (world.phase !== PHASE.OFFER) return;
+  if (seat !== world.offerSeat) return;
+  if (cardIndex >= 0) takeCard(world, seat, cardIndex, offerSlot);
+  let next = -1;
+  for (let q = world.offerSeat + 1; q < world.playerCount; q++) if (world.hp[q] > 0) { next = q; break; }
+  if (next < 0) { coopNextMission(); return; }
+  world.offerSeat = next;
+  rollOffer(world, next, stat(world, next, STAT.FORTUNE));
+  overlayShown = false;                      // re-render the offer for the new seat
+}
+
+// ⚑ CO-OP has no city map in v1 and that is a deliberate cut, not an oversight:
+// the map screen is a per-player meta layer (infection clock, the Roost, carry)
+// and syncing four of those is a bigger job than the mode is worth before anyone
+// has played it. The night is instead a fixed run of districts dealt from the
+// host's seed, so every client derives the same next mission with no traffic.
+const COOP_MAPS = ['plaza', 'yards', 'spine', 'market', 'towers', 'plaza'];
+const COOP_OBJS = ['purge', 'rescue', 'hold', 'purge', 'sweep', 'purge'];
+
+function coopWorld(mission, carries) {
+  const i = (mission - 1) % COOP_MAPS.length;
+  const w = createGame({
+    seed: (net.deal.seed + mission * 7919) | 0,
+    difficulty: 'normal',
+    players: net.seats,
+    map: COOP_MAPS[i],
+    objective: COOP_OBJS[i],
+    district: i,
+  });
+  w.mission = mission;
+  for (let q = 0; q < net.seats; q++) {
+    const hero = net.deal.builds[q];
+    if (hero) applyHero(w, q, hero, recomputeStats, applyOriginStart);
+    if (carries && carries[q]) applyCarry(w, q, carries[q], recomputeStats);
+  }
+  const me = net.deal.builds[mySeat];
+  if (me) renderer.setHeroLook(me.look, PALETTES[me.look.palette], KITS[me.chassis].silhouette);
+  w.viewHalfDiag = COOP_HALF_DIAG;
+  const st = arenaStart(w, w.mapKey);
+  seedCrowdMixed(w, 260, st, startY, 11, 34);
+  w.copyStateToPrev();
+  return w;
+}
+
+function coopNextMission() {
+  const m = world.mission + 1;
+  if (m > MISSION.BEFORE_FINALE) { netOver = true; showRunEnd(); return; }
+  const carries = [];
+  for (let q = 0; q < world.playerCount; q++) {
+    const c = takeCarry(world, q);
+    c.mission = m;
+    carries.push(c);
+  }
+  world = coopWorld(m, carries);
+  renderer.paintArena(world);
+  cam.init = false;
+  hideOverlays();
+}
+
+// The party strip: four names, four healths, and who is on the floor.
+function updateParty() {
+  if (!net) { partyEl.classList.remove('on'); return; }
+  partyEl.classList.add('on');
+  let h = '';
+  for (let q = 0; q < world.playerCount; q++) {
+    const down = world.hp[q] <= 0;
+    const pctHp = Math.round(100 * Math.max(0, world.hp[q]) / Math.max(1, world.pMaxHp[q]));
+    const col = q === mySeat ? '#ffcf5c' : SEAT_COLOR[q & 3];
+    h += `<div class="p${down ? ' down' : ''}"><span class="swatch" style="background:${col}"></span>` +
+      `${net.names[q] || ('SEAT ' + (q + 1))}${q === mySeat ? ' (YOU)' : ''} ${down ? 'DOWN' : pctHp + '%'}</div>`;
+  }
+  partyEl.innerHTML = h;
 }
 
 function frame(nowMs) {
@@ -362,7 +538,14 @@ function hideOverlays() {
 function showOffer() {
   overlayShown = true;
   cardsEl.textContent = '';
-  const held = buildSummary(world, 0);
+  // ⚑ CO-OP: the cards on screen are the CHOOSER's, not mine — everybody is
+  // looking at the same three cards, and only one person can click them.
+  const who = net ? world.offerSeat : mySeat;
+  const mine = !net || who === mySeat;
+  cardsEl.style.pointerEvents = mine ? '' : 'none';
+  cardsEl.style.opacity = mine ? '' : '0.55';
+  skipEl.style.visibility = mine ? '' : 'hidden';
+  const held = buildSummary(world, who);
   // ⚑ §4.2: show the pity state. Visible pity is input randomness (informative);
   // hidden pity is output randomness (corrosive).
   // ⚠️ The bare number is not enough. The offset starts at −5% against a 3% base,
@@ -379,8 +562,10 @@ function showOffer() {
     (world.objFail ? `${FAIL_LINE[world.objKind] || 'MISSION LOST'}` : `MISSION ${world.mission} CLEARED`) +
     `  ·  HOLLOWED CHANCE ${pct.toFixed(1)}%  ` +
     `(PITY ${off >= 0 ? '+' : '−'}${Math.abs(off).toFixed(0)}%, +1% PER CLEAN)  ·  ` +
-    `SALVAGE ${world.pSalvage[0]}`;
-  offerH2.textContent = world.objFail ? 'YOU STILL LEARNED SOMETHING' : 'THE HOLLOWING TEACHES';
+    `SALVAGE ${world.pSalvage[mySeat]}`;
+  offerH2.textContent = net && world.offerSeat !== mySeat
+    ? `${(net.names[world.offerSeat] || 'A TEAMMATE').toUpperCase()} IS CHOOSING`
+    : (world.objFail ? 'YOU STILL LEARNED SOMETHING' : 'THE HOLLOWING TEACHES');
 
   for (let k = 0; k < world.offerN; k++) {
     const ci = world.offerIds[k];
@@ -417,6 +602,14 @@ function showOffer() {
 // next mission in the same world; M4 goes back to the MAP, because choosing where
 // to go next is the decision the whole city layer exists to offer.
 function choose(cardIndex, offerSlot) {
+  if (net) {
+    // ⚠️ do NOT act locally and then tell everyone. The pick is a COMMAND: it
+    // takes effect on this client only when it comes back through the host, at
+    // the same tick as on every other client.
+    if (world.offerSeat !== mySeat) return;
+    netQ.push(['c', cardIndex, offerSlot]);
+    return;
+  }
   if (cardIndex >= 0) {
     takeCard(world, 0, cardIndex, offerSlot);
     if (sharpened) {
@@ -454,6 +647,7 @@ function choose(cardIndex, offerSlot) {
 function showMap(events) {
   overlayShown = true;
   mapUI.show(events);
+  if (!net) coopBtn.classList.add('on');
 }
 
 // slot name → index into pSlotCard/pSlotRank, matching CARDS.SLOTS order.
@@ -463,7 +657,7 @@ document.getElementById('skip').addEventListener('click', () => choose(-1, -1));
 
 function showRunEnd() {
   overlayShown = true;
-  const report = runReport(world, 0);
+  const report = runReport(world, mySeat);
   const build = buildSummary(world, 0);
   const name = currentHero ? currentHero.name : heroNameFor(world.seed);
   const epithet = earnedEpithet(report);
@@ -498,7 +692,7 @@ function objectiveGuide(world) {
   else if (world.shelterId >= 0) target = world.shelterId;
   else target = nearestOfType(world, TYPE.CACHE);
   if (target < 0 || !world.alive[target]) return '';
-  const d = Math.hypot(world.px[target] - world.px[0], world.py[target] - world.py[0]);
+  const d = Math.hypot(world.px[target] - world.px[mySeat], world.py[target] - world.py[mySeat]);
   return `  ·  ${d.toFixed(0)}m`;
 }
 
@@ -506,7 +700,7 @@ function nearestOfType(world, type) {
   let best = -1, bd = Infinity;
   for (let i = 0; i < world.hi; i++) {
     if (!world.alive[i] || world.type[i] !== type) continue;
-    const d = (world.px[i] - world.px[0]) ** 2 + (world.py[i] - world.py[0]) ** 2;
+    const d = (world.px[i] - world.px[mySeat]) ** 2 + (world.py[i] - world.py[mySeat]) ** 2;
     if (d < bd) { bd = d; best = i; }
   }
   return best;
@@ -520,29 +714,29 @@ function pct(p) {
 
 function updateHud() {
   const sw = swingingCount(world);
-  const hp = Math.max(0, world.hp[0]);
-  hpEl.style.width = `${(hp / Math.max(1, world.pMaxHp[0])) * 100}%`;
+  const hp = Math.max(0, world.hp[mySeat]);
+  hpEl.style.width = `${(hp / Math.max(1, world.pMaxHp[mySeat])) * 100}%`;
 
   // corruption is ALWAYS visible — it is the risk economy, the difficulty dial
   // and the theme in one bar (§4.3), and hiding it would make every warped card
   // a blind purchase.
-  const corr = world.pCorruption[0];
+  const corr = world.pCorruption[mySeat];
   corrFill.style.width = `${corr}%`;
-  const stigmaName = ['', 'SCENT', 'HUNGER', 'CHORUS'][world.pStigma[0]];
+  const stigmaName = ['', 'SCENT', 'HUNGER', 'CHORUS'][world.pStigma[mySeat]];
   corrLabel.textContent = `CORRUPTION ${Math.round(corr)}` +
     (stigmaName ? `  ·  ${stigmaName}` : '');
 
   // the two buttons that matter, and whether they are ready
-  const K = KITS[world.pChassis[0]];
-  const sig = SIGNATURE[SIGNATURE_ORDER[world.pSig[0]]];
-  const sigPct = world.pSigCd[0] === 0 ? 100
-    : Math.round(100 * (1 - world.pSigCd[0] / Math.max(1, sigCooldownTicks(world, 0))));
-  const charges = world.pAbilityCharges[0];
+  const K = KITS[world.pChassis[mySeat]];
+  const sig = SIGNATURE[SIGNATURE_ORDER[world.pSig[mySeat]]];
+  const sigPct = world.pSigCd[mySeat] === 0 ? 100
+    : Math.round(100 * (1 - world.pSigCd[mySeat] / Math.max(1, sigCooldownTicks(world, mySeat))));
+  const charges = world.pAbilityCharges[mySeat];
   kitEl.innerHTML =
     `<span class="k">SPACE</span> ${K.ability.name} ` +
     `<span class="${charges > 0 ? 'k' : 'dim'}">${'●'.repeat(charges)}${'○'.repeat(K.ability.charges - charges)}</span>` +
     `   <span class="k">E</span> ${sig.name} ` +
-    (world.pSigCd[0] === 0 ? '<span class="k">READY</span>' : `<span class="dim">${sigPct}%</span>`);
+    (world.pSigCd[mySeat] === 0 ? '<span class="k">READY</span>' : `<span class="dim">${sigPct}%</span>`);
 
   // ⚑ The objective chip reads the OBJECTIVE, not the relay. Six mission types
   // now, and a HUD that only knows how to say "purge the relay" is a HUD that
@@ -556,16 +750,16 @@ function updateHud() {
     `MISSION ${world.mission}/${MISSION.BEFORE_FINALE}` +
     `  —  ${objectiveLabel(world)}${objectiveGuide(world)}`;
 
-  let held = world.pHeld[0] >= 0 ? 'CARRYING' : '';
-  if (world.pAction[0] === PA.DEAD) held = 'DOWN';
+  let held = world.pHeld[mySeat] >= 0 ? 'CARRYING' : '';
+  if (world.pAction[mySeat] === PA.DEAD) held = 'DOWN';
 
   hudEl.innerHTML =
     `<span class="k">hollows</span>  ${String(world.count).padStart(4)}   ` +
     `A ${world.tierA} / B ${world.tierB} / C ${world.tierC}\n` +
     `<span class="k">swinging</span> ${String(sw).padStart(4)}   ` +
     `grid ${world.gridUsed}/${world.gridCap}  atk ${world.atkUsed}/${world.atkCap}\n` +
-    `<span class="k">kills</span>    ${String(world.pKills[0]).padStart(4)}   ` +
-    `thrown ${world.pThrows[0]}  bowled ${world.pBowled[0]}\n` +
+    `<span class="k">kills</span>    ${String(world.pKills[mySeat]).padStart(4)}   ` +
+    `thrown ${world.pThrows[mySeat]}  bowled ${world.pBowled[mySeat]}\n` +
     `<span class="k">hp</span>       ${String(hp).padStart(4)}   ${held}`;
 
   const p50 = pct(0.5);
@@ -708,6 +902,121 @@ function onDeploy(hero) {
 function onDistrict(index, missionKey, mapKey) {
   atDistrict = index;
   restart(mapKey, missionKey);
+}
+
+// ---- CO-OP: the lobby -----------------------------------------------------
+//
+// PeerJS is a page global loaded from lib/, and it is only ever TOUCHED here —
+// net.js takes the constructor as an argument so the whole lockstep engine stays
+// headless and testable. If the script did not load, the button says so instead
+// of throwing into the console.
+
+const lobbyEl = document.getElementById('lobby');
+const lbPick = document.getElementById('lb-pick');
+const lbRoom = document.getElementById('lb-room');
+const lbCodeOut = document.getElementById('lb-codeout');
+const lbRoster = document.getElementById('lb-roster');
+const lbMsg = document.getElementById('lb-msg');
+let room = null;
+
+function lobbySay(t) { lbMsg.textContent = t; }
+
+function renderRoster() {
+  if (!room) return;
+  const names = room.role === 'host' ? room.names : [];
+  let h = '';
+  for (let i = 0; i < MAX_SEATS; i++) {
+    const filled = room.role === 'host'
+      ? (i === 0 || room.conns.has(i))
+      : (i === 0 || i === room.seat);
+    const label = room.role === 'host'
+      ? (names[i] || (filled ? 'A HERO' : 'OPEN'))
+      : (i === room.seat ? (currentHero ? currentHero.name : 'YOU') : (i === 0 ? 'THE HOST' : 'OPEN'));
+    h += `<div class="seat${filled ? ' in' : ''}">` +
+      `<span class="dot" style="background:${filled ? SEAT_COLOR[i] : '#39404f'}"></span>` +
+      `SEAT ${i + 1} — ${String(label).toUpperCase()}</div>`;
+  }
+  lbRoster.innerHTML = h;
+}
+
+function onRoomEvent(ev) {
+  if (ev.t === 'join' || ev.t === 'leave' || ev.t === 'roster') renderRoster();
+  else if (ev.t === 'hostgone') lobbySay('THE HOST LEFT');
+  else if (ev.t === 'desync') lobbySay(`DESYNC AT TICK ${ev.tick}`);
+}
+
+coopBtn.addEventListener('click', () => {
+  lobbyEl.classList.add('on');
+  lbPick.style.display = '';
+  lbRoom.style.display = 'none';
+  lobbySay(window.Peer ? '' : 'PEERJS DID NOT LOAD — RELOAD THE PAGE');
+});
+
+document.getElementById('lb-back').addEventListener('click', () => {
+  if (room && !net) { room.close(); room = null; }
+  lobbyEl.classList.remove('on');
+});
+
+document.getElementById('lb-host').addEventListener('click', async () => {
+  if (!window.Peer) { lobbySay('PEERJS DID NOT LOAD'); return; }
+  if (!currentHero) { lobbySay('BUILD A HERO FIRST'); return; }
+  lobbySay('OPENING A ROOM…');
+  try {
+    room = await hostRoom(window.Peer, { seats: MAX_SEATS, build: currentHero }, onRoomEvent);
+  } catch {
+    lobbySay('COULD NOT REACH THE SIGNALLING SERVER');
+    return;
+  }
+  lbPick.style.display = 'none';
+  lbRoom.style.display = '';
+  lbCodeOut.textContent = room.code;
+  lobbySay('');
+  renderRoster();
+});
+
+document.getElementById('lb-join').addEventListener('click', async () => {
+  if (!window.Peer) { lobbySay('PEERJS DID NOT LOAD'); return; }
+  if (!currentHero) { lobbySay('BUILD A HERO FIRST'); return; }
+  const code = document.getElementById('lb-code').value.trim().toUpperCase();
+  if (code.length !== 4) { lobbySay('FOUR CHARACTERS'); return; }
+  lobbySay('KNOCKING…');
+  try {
+    const r = await joinRoom(window.Peer, code, { build: currentHero, name: currentHero.name }, onRoomEvent);
+    room = r.room;
+    lobbySay('');
+    beginCoop(r.room, r.deal, r.room.seat);
+  } catch (e) {
+    lobbySay(String((e && e.message) || 'COULD NOT JOIN').toUpperCase());
+  }
+});
+
+document.getElementById('lb-start').addEventListener('click', () => {
+  if (!room || room.role !== 'host') return;
+  if (room.conns.size === 0) { lobbySay('NOBODY HAS JOINED YET'); return; }
+  const deal = room.start({ seed: (Math.random() * 1e9) | 0 });
+  beginCoop(room, deal, 0);
+});
+
+// Hand the whole game over to the lockstep. Everything after this point is
+// driven by the wire — including, deliberately, this client's own input.
+function beginCoop(r, deal, seat) {
+  lobbyEl.classList.remove('on');
+  coopBtn.classList.remove('on');
+  mapUI.hide();
+  hideOverlays();
+  netOver = false;
+  net = {
+    L: r.L, room: r, role: r.role, seats: deal.seats, deal, stalls: 0,
+    names: deal.builds.map((b, i) => (b && b.name) || `SEAT ${i + 1}`),
+  };
+  setSeat(seat);
+  carry = null;
+  acc = 0;
+  world = coopWorld(1, null);
+  renderer.paintArena(world);
+  cam.init = false;
+  resize();
+  updateParty();
 }
 
 boot();

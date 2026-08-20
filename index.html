@@ -216,6 +216,61 @@
   }
   #maproost:hover { color: var(--ink); border-color: #6a7186; }
 
+  /* ---- CO-OP: the lobby ---- */
+  #lobby {
+    position: fixed; inset: 0; z-index: 32; display: none;
+    background: rgba(8,9,14,0.94); backdrop-filter: blur(4px);
+    align-items: center; justify-content: center; flex-direction: column;
+  }
+  #lobby.on { display: flex; }
+  #lobby h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 30px; letter-spacing: 3px;
+    margin: 0 0 6px;
+  }
+  #lobby .lead { font-size: 11.5px; opacity: .55; letter-spacing: 1px; margin-bottom: 26px; }
+  #lobby button {
+    background: none; border: 1px solid #444a5c; color: #b9c0d0;
+    padding: 10px 24px; font: inherit; font-size: 12px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 1px;
+  }
+  #lobby button:hover { color: var(--ink); border-color: var(--accent); }
+  #lobby button.go { border-color: var(--accent); color: var(--accent); }
+  #lb-row { display: flex; gap: 10px; align-items: center; }
+  #lb-code {
+    background: #1b1e28; border: 1px solid #3a3f4f; color: var(--ink);
+    font: inherit; font-size: 20px; letter-spacing: 6px; text-align: center;
+    width: 130px; padding: 8px 6px; border-radius: 3px; text-transform: uppercase;
+  }
+  #lobby .or { font-size: 11px; opacity: .4; margin: 16px 0; letter-spacing: 2px; }
+  #lb-codeout {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 54px; letter-spacing: 12px;
+    color: var(--accent); margin: 6px 0 2px;
+  }
+  #lb-roster { margin: 18px 0 22px; font-size: 12px; line-height: 2; min-height: 60px; }
+  #lb-roster .seat { opacity: .45; }
+  #lb-roster .seat.in { opacity: 1; }
+  #lb-roster .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 9px; }
+  #lb-msg { margin-top: 18px; font-size: 11.5px; color: var(--danger); min-height: 16px; letter-spacing: 1px; }
+  #lb-back { margin-top: 22px; }
+  #coopbtn {
+    position: fixed; right: 18px; top: 16px; z-index: 26; display: none;
+    background: rgba(10,12,18,0.8); border: 1px solid #444a5c; color: #b9c0d0;
+    padding: 8px 18px; font: inherit; font-size: 11.5px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 2px;
+  }
+  #coopbtn.on { display: block; }
+  #coopbtn:hover { color: var(--accent); border-color: var(--accent); }
+  #party {
+    position: fixed; left: 50%; transform: translateX(-50%); top: 10px; z-index: 12;
+    display: none; gap: 14px; font-size: 11px; letter-spacing: 1px;
+    background: rgba(10,12,18,0.72); border: 1px solid rgba(243,234,216,0.14);
+    padding: 6px 14px; border-radius: 3px; pointer-events: none;
+  }
+  #party.on { display: flex; }
+  #party .p { opacity: .9; }
+  #party .p.down { color: var(--danger); }
+  #party .swatch { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 6px; }
+
   /* ---- THE ROOST: the between-missions room ---- */
   #roost {
     position: fixed; inset: 0; z-index: 28; display: none;
@@ -440,6 +495,31 @@
   <button id="deploy">DEPLOY &nbsp;[ENTER]</button>
 </div>
 
+<button id="coopbtn">CO-OP</button>
+
+<div id="party"></div>
+
+<div id="lobby">
+  <h2>PLAY TOGETHER</h2>
+  <div class="lead">UP TO FOUR HEROES · ONE DISTRICT AT A TIME · THE HOLLOWING DOES NOT CARE HOW MANY YOU ARE</div>
+  <div id="lb-pick">
+    <button id="lb-host" class="go">HOST A ROOM</button>
+    <div class="or">— OR —</div>
+    <div id="lb-row">
+      <input id="lb-code" maxlength="4" placeholder="CODE" autocomplete="off" spellcheck="false">
+      <button id="lb-join">JOIN</button>
+    </div>
+  </div>
+  <div id="lb-room" style="display:none">
+    <div class="lead" style="margin:0">ROOM CODE</div>
+    <div id="lb-codeout">----</div>
+    <div id="lb-roster"></div>
+    <button id="lb-start" class="go">START THE NIGHT</button>
+  </div>
+  <div id="lb-msg"></div>
+  <button id="lb-back">BACK</button>
+</div>
+
 <div id="title">
   <h1>THE LAST ISSUE</h1>
   <p>BUILD YOUR OWN SUPERHERO. THEN HOLD THE CITY.</p>
@@ -451,6 +531,7 @@
   click again to throw · <b>space</b> charge</div>
 </div>
 
+<script src="./lib/peerjs.min.js"></script>
 <script type="importmap">
 { "imports": { "pixi.js": "./lib/pixi.min.mjs" } }
 </script>

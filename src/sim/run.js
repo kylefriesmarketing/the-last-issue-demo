@@ -14,7 +14,8 @@
 // ⚑ §7.6: a loss should cost 8-12 minutes and a win 25-35. Cheap loss, expensive
 // win — Slay the Spire's 18-million-run retention shape.
 
-import { MISSION, TYPE, ST, TIER, EV, WORLD, SIM, STAT } from './tuning.js';
+import { MISSION, TYPE, ST, TIER, EV, WORLD, SIM, STAT, COOP, secToTicks, f60ToTicks } from './tuning.js';
+import { PA } from './world.js';
 import { rngNext } from './rng.js';
 import { sin, cos } from './lut.js';
 import { bodyFits } from './arena.js';
@@ -91,6 +92,11 @@ export function runUpdate(world, p) {
     return;
   }
   if (world.hp[p] <= 0) {
+    // ⚑ CO-OP: step() hands this a LIVING lead whenever one exists, so reaching
+    // here with a dead p means the whole team is down. The guard stays anyway —
+    // a run that ends because hero 0 fell while three teammates fought on would
+    // be the single worst bug in the mode, and it should be impossible twice.
+    if (livingHeroes(world) > 0) return;
     endRun(world, p, RESULT.DOWN);
     return;
   }
@@ -119,11 +125,17 @@ export function runUpdate(world, p) {
 function missionOver(world, p, won) {
   if (won) {
     world.emit(EV.MISSION_DONE, world.px[p], world.py[p], 0, world.mission, p);
-    world.pSalvage[p] += MISSION.SALVAGE_PER_MISSION;
-    const heal = Math.round(world.pMaxHp[p] * MISSION.HEAL_ON_CLEAR);
-    if (world.hp[p] > 0 && world.hp[p] < world.pMaxHp[p]) {
-      world.hp[p] = Math.min(world.pMaxHp[p], world.hp[p] + heal);
-      world.emit(EV.HEAL, world.px[p], world.py[p], 0, heal, p);
+    // ⚑ CO-OP: the reward is the TEAM's. Everyone banks salvage, everyone heals,
+    // and anyone still down is picked up — clearing the block is the checkpoint,
+    // so a wipe-but-for-one still leaves four heroes for the next mission.
+    for (let q = 0; q < world.playerCount; q++) {
+      world.pSalvage[q] += MISSION.SALVAGE_PER_MISSION;
+      if (world.hp[q] <= 0) { standUp(world, q); continue; }
+      const heal = Math.round(world.pMaxHp[q] * MISSION.HEAL_ON_CLEAR);
+      if (world.hp[q] < world.pMaxHp[q]) {
+        world.hp[q] = Math.min(world.pMaxHp[q], world.hp[q] + heal);
+        world.emit(EV.HEAL, world.px[q], world.py[q], 0, heal, q);
+      }
     }
   } else {
     world.missionsFailed++;
@@ -135,7 +147,12 @@ function missionOver(world, p, won) {
     return;
   }
 
+  // ⚑ CO-OP: the party picks in seat order, one screen at a time, everybody
+  // watching. Widening the offer arrays to four independent rolls was the other
+  // option and it touches the UI, the tests and the save shape for a mode nobody
+  // has played yet; taking turns costs two fields and reads as a table moment.
   world.phase = PHASE.OFFER;
+  world.offerSeat = p;
   rollOffer(world, p, stat(world, p, STAT.FORTUNE));
 }
 
@@ -144,6 +161,56 @@ export function nextMission(world, p, kind) {
   world.mission++;
   world.offerN = 0;
   startMission(world, p, kind);
+}
+
+// ⚑ CO-OP -------------------------------------------------------------------
+
+export function livingHeroes(world) {
+  let n = 0;
+  for (let q = 0; q < world.playerCount; q++) if (world.hp[q] > 0) n++;
+  return n;
+}
+
+// Lowest-numbered hero still standing. Everything in the run layer that used to
+// mean "the player" — the objective, the spawn ring, the HUD mirror — means this.
+export function leadHero(world) {
+  for (let q = 0; q < world.playerCount; q++) if (world.hp[q] > 0) return q;
+  return 0;
+}
+
+function standUp(world, d) {
+  const hp = Math.max(1, Math.round(world.pMaxHp[d] * COOP.REVIVE_HP_FRAC));
+  world.hp[d] = hp;
+  world.pRevive[d] = 0;
+  world.pAction[d] = PA.FREE;
+  world.pActionT[d] = 0;
+  world.pIframe[d] = f60ToTicks(COOP.REVIVE_IFRAME_F60);
+  world.emit(EV.REVIVE, world.px[d], world.py[d], 0, hp, d);
+}
+
+// Called every tick from step(). A downed hero is picked up by a teammate who
+// simply STANDS on them — no button, because the button would be a second thing
+// to press while something is eating you.
+export function reviveUpdate(world) {
+  const n = world.playerCount;
+  if (n < 2) return;
+  const need = secToTicks(COOP.REVIVE_SEC);
+  const r2 = COOP.REVIVE_R * COOP.REVIVE_R;
+  for (let d = 0; d < n; d++) {
+    if (world.hp[d] > 0) { world.pRevive[d] = 0; continue; }
+    let helper = -1;
+    for (let q = 0; q < n; q++) {
+      if (q === d || world.hp[q] <= 0) continue;
+      const dx = world.px[q] - world.px[d];
+      const dy = world.py[q] - world.py[d];
+      if (dx * dx + dy * dy <= r2) { helper = q; break; }
+    }
+    // ⚠️ the progress DECAYS rather than resetting: a helper knocked off the
+    // body for half a second should not lose ten seconds of work, and a reset
+    // makes reviving inside a crowd flatly impossible instead of merely hard.
+    if (helper < 0) { if (world.pRevive[d] > 0) world.pRevive[d]--; continue; }
+    if (++world.pRevive[d] >= need) standUp(world, d);
+  }
 }
 
 export function endRun(world, p, result) {

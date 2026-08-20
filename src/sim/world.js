@@ -77,6 +77,7 @@ export class World {
     this.arcMark = new Int32Array(MAX_AGENTS);      // tick this agent was last chained to
     this.civLed = new Uint8Array(MAX_AGENTS);       // a civilian you have collected keeps going
     this.arch = new Uint8Array(MAX_AGENTS);         // fodder archetype, see ARCH in tuning
+    this.target = new Uint8Array(MAX_AGENTS);       // ⚑ CO-OP: which hero this one is coming for
     this.clingAng = new Uint16Array(MAX_AGENTS);    // where on the hero a clinger hangs, brads
     this.civSteer = new Uint16Array(MAX_AGENTS);    // committed deflection heading, brads
     this.civHold = new Uint8Array(MAX_AGENTS);      // 1 while wall-following
@@ -105,6 +106,8 @@ export class World {
     this.pHeld = new Int32Array(MAX_PLAYERS);       // entity being carried, -1 = none
     this.pChargeCd = new Uint16Array(MAX_PLAYERS);
     this.pIframe = new Uint8Array(MAX_PLAYERS);
+    this.pRevive = new Uint16Array(MAX_PLAYERS);    // co-op: ticks of pickup done
+    this.offerSeat = 0;                             // co-op: who is choosing a card
     this.pHurtCd = new Uint8Array(MAX_PLAYERS);
     this.pBufAttack = new Uint8Array(MAX_PLAYERS);  // input buffer: ticks of validity left
     this.pBufGrab = new Uint8Array(MAX_PLAYERS);
@@ -196,10 +199,23 @@ export class World {
     // ---------- token pools ----------
     this.gridCap = 16;
     this.atkCap = 10;
-    this.gridUsed = 0;
+    // ⚑ CO-OP: the pools are PER HERO. Sharing one 16/10 budget across four
+    // heroes would give each of them a quarter of a fight — the anti-mush
+    // system would read as an empty room. Every hero gets the full ring.
+    this.gridUsed = 0;                              // player 0's, kept for the HUD
     this.atkUsed = 0;
+    this.gridUsedP = new Int32Array(MAX_PLAYERS);
+    this.atkUsedP = new Int32Array(MAX_PLAYERS);
     this.globalAtkCd = 0;                           // ticks until any enemy may start a swing
     this.archCd = new Uint8Array(32);               // per-(archetype, attack variant) stagger
+    // ⚠️⚠️ CO-OP. These two clocks are the anti-sync system, and they were GLOBAL.
+    // With two heroes on the board that meant one shared swing budget for the
+    // whole room: hero 0's crowd (lower entity ids, so asked first) took every
+    // window and hero 1 stood in a ring of 16 hollows that never once attacked.
+    // Measured before the fix — hero 1's grid pool pinned at 16/16 with 0
+    // swingers for 260 of 300 ticks. Per hero, solo is bit-identical (index 0).
+    this.globalAtkCdP = new Uint16Array(MAX_PLAYERS);
+    this.archCdP = new Uint8Array(MAX_PLAYERS * 32);
     this.rescoreT = 0;
 
     // ---------- hit-stop ----------

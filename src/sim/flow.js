@@ -48,51 +48,72 @@ export function flowInit(world) {
 }
 
 // Start or continue building the field. Call once per tick, before sampling.
-export function flowUpdate(world, goalX, goalY) {
-  const goal = world.cellOf(goalX, goalY);
+//
+// ⚑ CO-OP: this is a MULTI-SOURCE BFS. The bible's plan was "one field per
+// player" (CUT 3), which is four full rebuilds and four times the memory. Seeding
+// one queue with EVERY living hero at distance zero gives the same answer for a
+// quarter of the cost: each cell's flow points at whichever hero is nearest BY
+// PATH, so the horde splits along the Voronoi boundary between the heroes with
+// no per-agent decision at all. Four heroes in a doorway, one field, 0.35ms.
+export function flowUpdate(world) {
+  // the goal "key" is every living hero's cell, order-independent
+  let key = 0;
+  let live = 0;
+  for (let p = 0; p < world.playerCount; p++) {
+    if (world.hp[p] <= 0) continue;
+    key = (key * 31 + world.cellOf(world.px[p], world.py[p])) | 0;
+    live++;
+  }
+  if (live === 0) return;
 
   if (!world.flowBuilding &&
-      goal !== world.flowGoal &&
+      key !== world.flowGoal &&
       world.tick - world.lastRebuildTick >= REBUILD_MIN_TICKS) {
-    startBuild(world, goal);
+    startBuild(world, key);
   }
   if (world.flowBuilding) expand(world, BUDGET);
 }
 
-function startBuild(world, goal) {
-  // If the goal cell is solid (player clipped into geometry) walk to the nearest
-  // open cell rather than seeding an unreachable field.
-  let g = goal;
-  if (world.cost[g] === WORLD.WALL_COST) {
-    const N = world.cells;
-    const gx = g % N, gy = (g / N) | 0;
-    let found = -1;
-    for (let r = 1; r <= 6 && found < 0; r++) {
-      for (let dy = -r; dy <= r && found < 0; dy++) {
-        for (let dx = -r; dx <= r; dx++) {
-          const ax = gx + dx, ay = gy + dy;
-          if (ax < 0 || ay < 0 || ax >= N || ay >= N) continue;
-          const c = ay * N + ax;
-          if (world.cost[c] !== WORLD.WALL_COST) { found = c; break; }
-        }
+// Nudge a goal cell out of geometry — a hero clipped into a wall must not seed
+// an unreachable field.
+function openCellNear(world, g) {
+  if (world.cost[g] !== WORLD.WALL_COST) return g;
+  const N = world.cells;
+  const gx = g % N, gy = (g / N) | 0;
+  for (let r = 1; r <= 6; r++) {
+    for (let dy = -r; dy <= r; dy++) {
+      for (let dx = -r; dx <= r; dx++) {
+        const ax = gx + dx, ay = gy + dy;
+        if (ax < 0 || ay < 0 || ax >= N || ay >= N) continue;
+        const c = ay * N + ax;
+        if (world.cost[c] !== WORLD.WALL_COST) return c;
       }
     }
-    if (found < 0) return;
-    g = found;
   }
-  // ⚠️ remember the REQUESTED cell, not the one we actually seeded from. If the
-  // player is standing in geometry and we compare against the seeded cell, the
+  return -1;
+}
+
+function startBuild(world, key) {
+  // ⚠️ remember the REQUESTED key, not the cells we actually seeded from. If a
+  // hero is standing in geometry and we compare against the seeded cell, the
   // comparison never matches and the field rebuilds every four ticks forever.
-  world.flowRequested = goal;
+  world.flowRequested = key;
 
   world.distB.fill(0xffff);
-  world.distB[g] = 0;
-  world.flowXB[g] = 0;
-  world.flowYB[g] = 0;
-  world.bfsQueue[0] = g;
   world.bfsHead = 0;
-  world.bfsTail = 1;
-  world.flowPending = g;
+  world.bfsTail = 0;
+  let seeded = 0;
+  for (let p = 0; p < world.playerCount; p++) {
+    if (world.hp[p] <= 0) continue;
+    const g = openCellNear(world, world.cellOf(world.px[p], world.py[p]));
+    if (g < 0 || world.distB[g] === 0) continue;
+    world.distB[g] = 0;
+    world.flowXB[g] = 0;
+    world.flowYB[g] = 0;
+    world.bfsQueue[world.bfsTail++] = g;
+    seeded++;
+  }
+  if (seeded === 0) return;
   world.flowBuilding = true;
   world.lastRebuildTick = world.tick;
 }

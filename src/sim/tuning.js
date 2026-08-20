@@ -22,6 +22,13 @@ export const LOD = {
   A_RADIUS:      1.15,       // × screen half-diagonal: full sim
   B_RADIUS:      2.20,       // flow + integrate only, NO separation
   C_HZ:          5,          // far agents: coarse update, round-robin
+  // ⚠️⚠️ CO-OP: the LOD radius is normally the player's own screen half-diagonal,
+  // which means the SIMULATION depends on the size of your window. Solo that is
+  // exactly right — you want fidelity where you are looking. In lockstep it is a
+  // desync: the first live two-tab run diverged inside 30 ticks purely because
+  // the two browser windows were different sizes. With more than one hero on the
+  // board the radius is this constant on every client instead.
+  COOP_HALF_DIAG: 33,        // world units — the value a 1080p window produces
 };
 
 // ---------- CHASSIS ----------
@@ -568,6 +575,20 @@ export const EV = {
   SCREAM:45, CLING:46, SHAKEOFF:47, CLOUD:48,
   // M5c the turned
   SPEAK:49, ELITE_DOWN:50, WRECK:51, SWEEP:52, BOX:53,
+  // co-op
+  REVIVE:54,
+};
+
+// ⚑ CO-OP. A hero at 0 hp is DOWN, not dead — the run only ends when the last
+// one falls. Three seconds is long enough that reviving in the open is a real
+// decision (you are not swinging, and the horde does not stop) and short enough
+// that it is worth trying. 40% is deliberately not a full heal: picking someone
+// up twice in a row should be worse than not letting them fall.
+export const COOP = {
+  REVIVE_R: 2.2,          // world units, roughly a body and a half
+  REVIVE_SEC: 3,
+  REVIVE_HP_FRAC: 0.4,
+  REVIVE_IFRAME_F60: 60,  // one second of grace or they fall again instantly
 };
 export const EV_CAP = 512;      // records per tick; overflow is dropped, never grown
 export const EV_STRIDE = 6;     // type, x, y, dirBrad, magnitude, subject

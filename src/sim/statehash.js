@@ -32,8 +32,11 @@ export function stateHash(world) {
   h = mix(h, world.count);
   h = mix(h, world.hi);
   h = mix(h, world.globalFreeze);
-  h = mix(h, world.gridUsed);
-  h = mix(h, world.atkUsed);
+  for (let q = 0; q < world.playerCount; q++) {
+    h = mix(h, world.gridUsedP[q]);
+    h = mix(h, world.atkUsedP[q]);
+    h = mix(h, world.globalAtkCdP[q]);
+  }
   h = mix(h, world.flowGoal + 1);
   h = mixF(h, world.elWreckX); h = mixF(h, world.elWreckY);
   h = mixF(h, world.elDirX); h = mixF(h, world.elDirY);
@@ -55,6 +58,7 @@ export function stateHash(world) {
     h = mix(h, world.gridTok[i] | (world.atkTok[i] << 8) | (world.tokHold[i] << 16));
     h = mix(h, world.holder[i] + 1);
     h = mix(h, world.arch[i] | (world.clingAng[i] << 8));
+    h = mix(h, world.target[i]);          // co-op: whose fight this is
   }
 
   for (let p = 0; p < world.playerCount; p++) {
@@ -63,7 +67,10 @@ export function stateHash(world) {
     h = mix(h, world.pHeld[p] + 1);
     h = mix(h, world.pKills[p]);
     h = mix(h, world.pDamageDealt[p]);
+    h = mix(h, world.pRevive[p]);
   }
+
+  h = mix(h, world.offerSeat | (world.phase << 8) | (world.mission << 16));
 
   // RNG cursor: two runs that produce the same positions by consuming a different
   // number of random draws are NOT the same run, and will diverge later.

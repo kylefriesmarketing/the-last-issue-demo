@@ -68,10 +68,27 @@ export function spawnElite(world, p, kind, x, y) {
 
 // Called from runUpdate while a hunt target is alive. One elite at a time, so
 // none of this is in the per-agent hot path.
-export function eliteUpdate(world, p) {
+export function eliteUpdate(world, lead) {
   const h = world.huntId;
   if (h < 0 || !world.alive[h]) return;
   if (world.freezeTicks[h] > 0) return;              // hit-stop holds it
+
+  // ⚑ CO-OP: an elite is a duel, and in co-op the duel is with whoever walked
+  // into range. Re-picked every tick on purpose — a windup that has already
+  // committed to a POSITION stays committed (they all store coordinates, not
+  // ids), so this changes who gets swatted, not where the attack lands.
+  let p = lead;
+  if (world.playerCount > 1) {
+    let bd = Infinity;
+    for (let q = 0; q < world.playerCount; q++) {
+      if (world.hp[q] <= 0) continue;
+      const dx = world.px[q] - world.px[h];
+      const dy = world.py[q] - world.py[h];
+      const d = dx * dx + dy * dy;
+      if (d < bd) { bd = d; p = q; }
+    }
+    if (bd === Infinity) return;                     // everyone is down
+  }
 
   speakOnThresholds(world, p, h);
   wreckUpdate(world, p);
