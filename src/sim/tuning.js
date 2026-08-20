@@ -235,10 +235,24 @@ export const META = {
 };
 
 // ---------- AUDIO ----------
+// ---------- MUSIC (view-only; the sim never knows) ----------
+export const MUSIC = {
+  GAIN: 0.34,          // a bed, not a soundtrack
+  CUTOFF_HZ: 1150,     // ⚠️ load-bearing: above ~1.2k it fights the hit transients
+  BAR_SEC: 8,          // one chord per bar; 32s round the loop
+  LOOKAHEAD: 1.5,      // schedule ahead, never per frame
+  DUCK_STRENGTH: 1.1,  // how hard the fight pushes the score down
+};
+
 export const AUDIO = {
   MAX_IMPACT_VOICES: 5,
   DEDUPE_MS: 50,                    // 🔴 highest-value single fix
-  PITCH_SEMITONES: 2.5,
+  // ⚠️ ±2.5 SEMITONES OF RANDOM PITCH IS A MELODY. On a pitched square wave
+  // firing ~8 times a second, this stopped being variation and became an atonal
+  // tune — reported from a playtest as "the background music is awful" about a
+  // game with no music in it. Impacts now vary in GAIN and timbre, not pitch;
+  // only the unpitched noise layers still use this.
+  PITCH_SEMITONES: 0.35,
   GAIN_JITTER: 0.15,
   VARIANTS_PER_CLASS: 4,
   DUCK_DB: -5, DUCK_MS: 200, DUCK_ATTACK_MS: 30,

@@ -34,6 +34,8 @@ export class Sfx {
     this.pendMag = new Float32Array(BUCKETS.length);
     this.lastAt = new Float32Array(BUCKETS.length);
     this.volume = 0.7;
+    this.playedThisFrame = 0;
+    this.loudEnv = 0;
   }
 
   // Must be called from a user gesture — browsers will not start audio otherwise.
@@ -76,8 +78,22 @@ export class Sfx {
   playerHit(x, y) { this.bump('playerHit', x, y, 1); }
   charge(x, y) { this.bump('charge', x, y, 1); }
 
+  // How loud the room is right now, 0..1 — the music ducks against this.
+  //
+  // ⚠️ An ENVELOPE, not an instant reading. The 50ms dedupe means most frames
+  // play nothing at all, so a per-frame count reads 0 two frames out of three
+  // even mid-brawl — the duck snapped back between every hit and measured a
+  // useless 0.86. Fast attack, slow release, which is what loudness does to
+  // ears anyway.
+  busy() {
+    const instant = Math.min(1, this.playedThisFrame / 2);
+    this.loudEnv = instant > this.loudEnv ? instant : this.loudEnv * 0.965;
+    return this.loudEnv;
+  }
+
   // --- once per frame: collapse the buckets into at most one voice each ---
   flush() {
+    this.playedThisFrame = 0;
     if (!this.enabled) { this.pending.fill(0); this.pendMag.fill(0); this.pendX.fill(0); this.pendY.fill(0); return; }
     const t = this.ac.currentTime;
     for (let i = 0; i < BUCKETS.length; i++) {
@@ -94,6 +110,7 @@ export class Sfx {
 
       // ⚑ gain = min(1, base × √count): ten hits are louder, not twelve-times-messier
       const g = Math.min(1, 0.55 * Math.sqrt(n));
+      this.playedThisFrame++;
       this.play(BUCKETS[i], g, mag, x, y, t);
     }
   }
@@ -122,14 +139,19 @@ export class Sfx {
 
     switch (kind) {
       case 'hit': {
+        // ⚠️ WAS a square wave at 2.6kHz with random pitch. Square + pitch + a
+        // 50ms dedupe = eight tuned blips a second, which the ear assembles into
+        // a melody whether you wrote one or not. Triangle through a 1.4kHz
+        // lowpass keeps the transient and loses the tune; the noise layer under
+        // it is what actually reads as "impact" anyway.
         dur = 0.085;
         const o = ac.createOscillator();
-        o.type = 'square';
-        o.frequency.setValueAtTime(320 * bend, t);
-        o.frequency.exponentialRampToValueAtTime(95 * bend, t + dur);
+        o.type = 'triangle';
+        o.frequency.setValueAtTime(300 * bend, t);
+        o.frequency.exponentialRampToValueAtTime(88 * bend, t + dur);
         const f = ac.createBiquadFilter();
         f.type = 'lowpass';
-        f.frequency.value = 2600;
+        f.frequency.value = 1400;
         o.connect(f).connect(out);
         this.env(out, t, peak * 0.9, 0.001, dur);
         o.start(t); o.stop(t + dur + 0.02); o.onended = done;
@@ -165,10 +187,13 @@ export class Sfx {
         break;
       }
       case 'kill': {
+        // same reasoning as 'hit': a kill fires several times a second at horde
+        // scale, so its pitch must not carry a tune. Dropped an octave-ish so it
+        // sits under the music's register instead of on top of it.
         dur = 0.16;
         const o = ac.createOscillator();
         o.type = 'sine';
-        o.frequency.setValueAtTime(520 * bend, t);
+        o.frequency.setValueAtTime(360 * bend, t);
         o.frequency.exponentialRampToValueAtTime(140, t + dur);
         o.connect(out);
         this.env(out, t, peak * 0.55, 0.002, dur);

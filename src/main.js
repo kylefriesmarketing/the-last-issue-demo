@@ -18,6 +18,7 @@ import { Renderer } from './view/render.js';
 import { Camera } from './view/camera.js';
 import { Juice, pumpEvents } from './view/juice.js';
 import { Sfx } from './audio/sfx.js';
+import { Music } from './audio/music.js';
 import { PHASE, runReport } from './sim/run.js';
 import { takeCard, buildSummary, addCorruption } from './sim/mutations.js';
 import { ALL, GRADE_NAME, SLOT_NAME, FUSION_START } from './sim/cards.js';
@@ -49,6 +50,7 @@ const kitEl = document.getElementById('kit');
 const renderer = new Renderer();
 const cam = new Camera();
 const sfx = new Sfx();
+const music = new Music();
 let juice = null;
 let world = null;
 let paused = false;
@@ -81,6 +83,11 @@ addEventListener('keydown', (e) => {
   if (e.code === 'Space') { press.charge = 1; e.preventDefault(); }
   if (e.code === 'KeyE' || e.code === 'KeyQ') press.signature = 1;
   if (e.code === 'KeyP') paused = !paused;
+  if (e.code === 'KeyM') {
+    musicMuted = !musicMuted;
+    music.setMuted(musicMuted);
+    try { localStorage.setItem('tli.music', musicMuted ? '0' : '1'); } catch { /* private mode */ }
+  }
   if (e.code === 'KeyR') restart(world.mapKey, world.objKind);
   if (e.code === 'KeyF') { debugRings = !debugRings; renderer.rings.visible = debugRings; }
   if (e.code === 'Digit1') setPopulation(100);
@@ -107,6 +114,9 @@ addEventListener('contextmenu', (e) => e.preventDefault());
 addEventListener('blur', () => { for (const k in keys) keys[k] = 0; });
 
 let debugRings = false;
+let musicMuted = (() => {
+  try { return localStorage.getItem('tli.music') === '0'; } catch { return false; }
+})();
 
 // Headless driving: a tool pane suspends requestAnimationFrame, so verification
 // needs a way in that is not the real-time loop. It goes through the SAME
@@ -269,6 +279,8 @@ function advance(frameTime, t, draw) {
     juice.update(frameTime, world.globalFreeze > 0);
     sfx.setListener(cam.x, cam.y);
     sfx.flush();
+    // after flush: busy() reports what actually PLAYED this frame
+    music.update(world.dirPhase, sfx.busy());
 
     // The sim may have ended the run or cleared the relay DURING those steps.
     // Checking only at the top of the frame shows the offer a frame late, which
@@ -668,6 +680,10 @@ let creator = null;
 titleEl.addEventListener('click', () => {
   titleEl.style.display = 'none';
   sfx.start();
+  // ⚠️ shares the Sfx context and routes into its master compressor, so the
+  // score is inside the same limiter as everything else and cannot outrun it.
+  music.attach(sfx.ac, sfx.master);
+  music.setMuted(musicMuted);
   openCreator();
 }, { once: true });
 
