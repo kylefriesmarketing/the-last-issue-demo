@@ -71,7 +71,14 @@ export function spawnElite(world, p, kind, x, y) {
 export function eliteUpdate(world, lead) {
   const h = world.huntId;
   if (h < 0 || !world.alive[h]) return;
-  if (world.freezeTicks[h] > 0) return;              // hit-stop holds it
+  // ⚠️⚠️ THIS LINE USED TO ONLY READ THE COUNTER, NEVER TICK IT DOWN. Nothing else
+  // decrements an elite's freeze — the crowd loop only walks TYPE.HOLLOW and the
+  // hero loop only walks players — so a LOCAL hit-stop on an elite froze it
+  // PERMANENTLY. It was unreachable only because every hit-stop an elite could
+  // receive happened to be scoped GLOBAL; the moment `heavy` and `eliteHit` were
+  // demoted to LOCAL (see HITSTOP.BY_EVENT), one hit disabled the boss forever
+  // and its own test caught it: the brick never threw again.
+  if (world.freezeTicks[h] > 0) { world.freezeTicks[h]--; return; }
 
   // ⚑ CO-OP: an elite is a duel, and in co-op the duel is with whoever walked
   // into range. Re-picked every tick on purpose — a windup that has already

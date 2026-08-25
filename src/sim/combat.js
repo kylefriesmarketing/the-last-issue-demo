@@ -29,7 +29,8 @@ import { targetOf } from './step.js';
 
 const PA_DEAD = PA.DEAD;
 
-const GLOBAL_BUDGET_TICKS = msToTicks(HITSTOP.GLOBAL_BUDGET_MS);   // 8 ticks
+const GLOBAL_GAP_TICKS = msToTicks(HITSTOP.GLOBAL_GAP_MS);         // 27 ticks
+const RENDER_GAP_TICKS = msToTicks(HITSTOP.RENDER_GAP_MS);         // 8 ticks
 
 // ---------- hit-stop ----------
 
@@ -42,6 +43,12 @@ export function hitStop(world, eventKey, a, b, mul) {
 
   if (scope === 'RENDER') {
     // view-only: the renderer holds interpolation for a frame or two.
+    // ⚠️ RATE-LIMITED AT THE SOURCE. crowdChip is RENDER and fires once per victim
+    // per damage tick — the torch requested 201 holds in 600 ticks. The renderer's
+    // own cap (2 frames per 66ms) then turns a continuous request into a
+    // permanent half-rate stutter, which reads as the character sticking.
+    if (world.tick - world.lastRenderHoldTick < RENDER_GAP_TICKS) return;
+    world.lastRenderHoldTick = world.tick;
     world.renderHold = world.renderHold > f60 ? world.renderHold : f60;
     return;
   }
@@ -50,12 +57,15 @@ export function hitStop(world, eventKey, a, b, mul) {
   if (ticks <= 0) return;
 
   if (scope === 'GLOBAL') {
-    if (world.tick - world.lastGlobalFreezeTick >= GLOBAL_BUDGET_TICKS) {
+    // ⚠️ THE GAP IS MEASURED FROM THE END OF THE LAST FREEZE, not its start. The
+    // old form compared against the START, so a 5-tick freeze inside an 8-tick
+    // window left a 62% duty-cycle ceiling and the game hitched constantly.
+    if (world.tick - world.lastGlobalFreezeTick >= GLOBAL_GAP_TICKS) {
       world.globalFreeze = ticks;
-      world.lastGlobalFreezeTick = world.tick;
+      world.lastGlobalFreezeTick = world.tick + ticks;
       return;
     }
-    // budget spent this window → downgrade, do not skip
+    // inside the quiet window → downgrade, do not skip
   }
 
   if (a >= 0 && world.freezeTicks[a] < ticks) world.freezeTicks[a] = ticks;

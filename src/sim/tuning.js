@@ -92,20 +92,54 @@ export const CORRUPTION = {
 export const HITSTOP = {
   formula: (dmg) => Math.min(18, Math.max(3, 3 + 0.55 * dmg)),   // in 60fps frames
   toTicks: (f60) => Math.round(f60 / 2),
-  GLOBAL_BUDGET_MS: 250,    // max one GLOBAL freeze per 250ms; excess downgrades to LOCAL
+  // ⚠️⚠️ THIS NUMBER DID NOT DO WHAT ITS OLD COMMENT SAID. It was measured from
+  // the START of the previous freeze, and a GLOBAL freeze is 4-8 ticks long, so
+  // "one per 250ms" bought a ceiling of five frozen ticks in every eight — a 62%
+  // duty cycle. Measured in play: a pistol froze the whole sim on 18% of ticks
+  // and the LOBBER on 46%, which is what "whenever you fire it locks the
+  // character" is. The gap is now measured from the END of the freeze.
+  GLOBAL_GAP_MS: 900,       // quiet time AFTER a global freeze before another may start
+  // A RENDER hold costs the renderer up to two frames, and crowdChip is RENDER —
+  // the torch requested 201 holds in 600 ticks, one per burning body. Rate-limit
+  // the REQUEST, not just the renderer's response to it.
+  RENDER_GAP_MS: 250,
+  // ⚠️ GLOBAL is for BEATS, not for chip damage. Four of these used to be GLOBAL
+  // and all four fire continuously in a horde game — every grenade, every body
+  // bouncing off another body, every elite swing, and every one of the five
+  // hundred hollows that touches you. Stopping the whole room for those is not
+  // impact, it is the game hitching. Two survive: the throw, which is a move you
+  // chose to make, and an elite dying, which is what the fight was for.
   BY_EVENT: {            // f60,  scope
     crowdChip:   [ 2, 'RENDER'],   // sub-tick: hold interpolation alpha, don't touch sim
     lightJab:    [ 4, 'LOCAL' ],
     medium:      [ 6, 'LOCAL' ],
-    heavy:       [ 9, 'GLOBAL'],
+    heavy:       [ 9, 'LOCAL' ],   // was GLOBAL — the lobber froze the sim on 46% of ticks
     grabConnect: [ 5, 'LOCAL' ],
-    throwImpact: [12, 'GLOBAL'],
-    bodyToBody:  [ 8, 'GLOBAL'],
-    eliteHit:    [10, 'GLOBAL'],
-    eliteDeath:  [16, 'GLOBAL'],   // + 0.25s slow-mo @ 0.35x
-    playerHit:   [ 8, 'GLOBAL'],
+    throwImpact: [12, 'GLOBAL'],   // your big deliberate move: keep the punctuation
+    bodyToBody:  [ 8, 'LOCAL' ],   // was GLOBAL — two crowd members touching is not a beat
+    eliteHit:    [10, 'LOCAL' ],   // was GLOBAL — a duel lands a lot of these
+    eliteDeath:  [16, 'GLOBAL'],   // + 0.25s slow-mo @ 0.35x — the beat the fight builds to
+    playerHit:   [ 8, 'RENDER'],   // was GLOBAL — see below
   },
+  // ⚠️ playerHit is RENDER, not LOCAL. LOCAL would freeze the VICTIM, and in this
+  // one case the victim is the player, so a chip hit would take your controls away
+  // for four ticks. The hit already reads: screen shake, the flash, the iframe
+  // flicker. It does not also need to stop you walking.
   MUL: { crowdVictim:0.5, eliteVictim:1.3, finishingBlow:1.5 },
+};
+
+// ⚑ How much of your walking speed you keep DURING an attack. Committing to a
+// swing is melee's whole trade and it stays expensive; a gun's whole trade is
+// that it happens while you keep moving, and it was paying the melee price.
+//
+// Measured while holding fire into a live crowd, as a fraction of a free walk:
+// fists 25%, lobber 27%, sidearm 45%. A pistol should not cost you half your
+// speed for as long as you keep shooting — and because a gun re-enters RECOVER
+// every shot, "as long as you keep shooting" was permanent.
+export const DRIFT = {
+  meleeWindup:   0.38,   // was 0.22 — you lean into the swing, you are not planted
+  meleeRecover:  0.70,   // was 0.55
+  rangedRecover: 0.92,   // was 0.55 — a gun barely slows you at all
 };
 
 // ---------- COMBAT: SCREEN SHAKE (view-only) ----------

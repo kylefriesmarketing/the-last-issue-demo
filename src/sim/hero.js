@@ -24,7 +24,7 @@
 import {
   BRICK, INPUT, KNOCKBACK, SIM, WORLD, STAT, FLAG,
   TYPE, ST, TIER, EV, ENEMY, f60ToTicks, msToTicks, secToTicks,
-  STRIKEABLE, BODY,
+  STRIKEABLE, BODY, DRIFT,
 } from './tuning.js';
 import { atan2Brad, sin, cos, bradDelta, degToBrad } from './lut.js';
 import { INP, PA } from './world.js';
@@ -347,7 +347,15 @@ function advanceAction(world, p, id, want, K) {
   }
 
   const o = p * INP.STRIDE;
-  const drift = (act === PA.RECOVER || act === PA.THROW_RECOVER) ? 0.55 : 0.22;
+  // ⚑ A gun does not root you. Melee commits — that is the trade you took when
+  // you picked it — but a hitscan/spread/lob weapon re-enters RECOVER on every
+  // shot, so the melee recovery speed applied to it meant "hold fire and never
+  // walk properly again". See DRIFT in tuning.js for the measurements.
+  const ranged = W.kind === WK.HITSCAN || W.kind === WK.SPREAD || W.kind === WK.LOB;
+  const recovering = act === PA.RECOVER || act === PA.THROW_RECOVER;
+  const drift = recovering
+    ? (ranged ? DRIFT.rangedRecover : DRIFT.meleeRecover)
+    : DRIFT.meleeWindup;
   const sp = moveSpeed(world, p, K) * drift;
   world.vx[id] = world.input[o + INP.MOVE_X] * sp;
   world.vy[id] = world.input[o + INP.MOVE_Y] * sp;

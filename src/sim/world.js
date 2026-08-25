@@ -220,7 +220,8 @@ export class World {
 
     // ---------- hit-stop ----------
     this.globalFreeze = 0;                          // ticks the whole sim is frozen
-    this.lastGlobalFreezeTick = -9999;
+    this.lastGlobalFreezeTick = -9999;   // the tick the last global freeze ENDED
+    this.lastRenderHoldTick = -9999;
 
     // ---------- director ----------
     this.spawnAccum = 0;
