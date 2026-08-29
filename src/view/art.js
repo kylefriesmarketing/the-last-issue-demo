@@ -19,20 +19,23 @@
 
 const BASE = './assets/';
 
-export const ART = {
-  ground: null,      // outdoor: cracked asphalt and plaza paving
-  floor: null,       // indoor: scuffed institutional tile
-  grain: null,       // newsprint + halftone, multiplied over the cover
-  cover: null,       // the comic-cover background plate
-  ready: false,
+// ⚑ Every arena gets its OWN surface. Six maps sharing two textures was the first
+// cut, and it made the districts read as the same place with the walls moved.
+export const MAPS = ['plaza', 'yards', 'rows', 'halls', 'tunnels', 'spire'];
+
+// Outdoor maps are roofed by rooftops, indoor maps by structure. Both wall
+// textures are generated MUCH darker than any floor on purpose — see paintArena.
+export const WALL_FOR = {
+  plaza: 'roof', yards: 'roof', rows: 'roof',
+  halls: 'struct', tunnels: 'struct', spire: 'struct',
 };
 
-// Outdoor maps get asphalt, indoor maps get tile. §2.1 says Cape Fall is always
-// in the last hour of golden light, and both textures were generated flat-lit
-// with no baked shadow direction precisely so the renderer can tint them.
-export const GROUND_FOR = {
-  plaza: 'ground', yards: 'ground', rows: 'ground',
-  halls: 'floor', tunnels: 'floor', spire: 'floor',
+export const ART = {
+  ground: {},        // map key -> Image
+  wall: {},          // 'roof' | 'struct' -> Image
+  grain: null,       // newsprint + halftone, multiplied over the cover last
+  cover: null,       // the comic-cover background plate
+  ready: false,
 };
 
 function one(src) {
@@ -47,16 +50,45 @@ function one(src) {
 }
 
 export async function loadArt() {
-  const [ground, floor, grain, cover] = await Promise.all([
-    one(`${BASE}asphalt.jpg`),
-    one(`${BASE}floor.jpg`),
+  // ⚠️ Loaded EAGERLY, all of it, before the first paintArena. Lazy per-district
+  // loading would save ~1MB on a first visit and cost a repaint path plus a
+  // window where the arena is a checkerboard — and paintArena is not async. The
+  // whole set is ~4MB next to pixi's own 800KB; it is one load, once.
+  const [grain, cover, roof, struct, ...grounds] = await Promise.all([
     one(`${BASE}grain.jpg`),
     one(`${BASE}cover.jpg`),
+    one(`${BASE}wall-roof.jpg`),
+    one(`${BASE}wall-struct.jpg`),
+    ...MAPS.map((m) => one(`${BASE}ground-${m}.jpg`)),
   ]);
-  ART.ground = ground;
-  ART.floor = floor;
   ART.grain = grain;
   ART.cover = cover;
+  ART.wall.roof = roof;
+  ART.wall.struct = struct;
+  MAPS.forEach((m, i) => { ART.ground[m] = grounds[i]; });
   ART.ready = true;
   return ART;
+}
+
+// ⚠️⚠️ MEASURED mean luminance of each packed ground, sampled from the shipped
+// JPEG (tools: every 16th pixel, Rec.709 weights). The six surfaces came back
+// spanning 79 to 163 — a 2x spread — and the crowd is drawn LIGHT GREY, so on
+// the bright end the hollows lost their contrast against the floor and the
+// board stopped reading at a glance. That is a gameplay problem, not a taste
+// one, so the wash is computed from this table rather than eyeballed per map.
+//
+// Re-measure and update this whenever a ground texture is regenerated.
+export const GROUND_LUMA = {
+  plaza: 131, yards: 103, rows: 99, halls: 151, tunnels: 79, spire: 163,
+};
+// The working value every arena is pulled toward. 104 sits just under the
+// darkest surface the set produced naturally, so nothing has to be LIGHTENED —
+// a wash can only take light away.
+export const GROUND_TARGET = 104;
+
+// How hard to wash a given map, as an alpha. The 0.18 floor is the atmospheric
+// haze every arena gets regardless; the rest is the correction.
+export function groundWash(mapKey) {
+  const l = GROUND_LUMA[mapKey] || 110;
+  return Math.min(0.62, Math.max(0.18, 1 - GROUND_TARGET / l + 0.18));
 }

@@ -23,7 +23,7 @@ import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH, COOP } from '../sim/tu
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
-import { ART, GROUND_FOR } from './art.js';
+import { ART, WALL_FOR, groundWash } from './art.js';
 import { buildHeroCanvas } from './paperdoll.js';
 
 const GROUND_PX = 2048;
@@ -260,7 +260,7 @@ export class Renderer {
     // 2048px canvas rather than tiled — the arena is a fixed 2048 square, so
     // there is no repeat and therefore no seam to hide, which is the usual
     // reason a generated texture looks generated.
-    const surf = ART[GROUND_FOR[world.mapKey] || 'ground'];
+    const surf = ART.ground[world.mapKey];
     if (surf) {
       g.drawImage(surf, 0, 0, GROUND_PX, GROUND_PX);
       // ⚠️ tint AFTER, not baked into the texture. Both surfaces were generated
@@ -274,7 +274,10 @@ export class Renderer {
       g.fillStyle = 'rgba(178,158,132,0.46)';
       g.fillRect(0, 0, GROUND_PX, GROUND_PX);
       g.globalCompositeOperation = 'source-over';
-      g.fillStyle = 'rgba(30,30,42,0.34)';
+      // ⚠️ COMPUTED, not chosen — see GROUND_LUMA in art.js. A flat 0.34 left
+      // spire twice as bright as tunnels, and the crowd is drawn light grey, so
+      // on the bright end the hollows stopped reading against the floor.
+      g.fillStyle = `rgba(30,30,42,${groundWash(world.mapKey)})`;
       g.fillRect(0, 0, GROUND_PX, GROUND_PX);
     } else {
       g.fillStyle = '#453f37';
@@ -286,17 +289,44 @@ export class Renderer {
     }
 
     // walls: merged horizontal runs, so this is a few hundred rects not 16,384
-    g.fillStyle = '#22242c';
-    for (let cy = 0; cy < N; cy++) {
-      let run = -1;
-      for (let cx = 0; cx <= N; cx++) {
-        const solid = cx < N && world.cost[cy * N + cx] === WORLD.WALL_COST;
-        if (solid && run < 0) run = cx;
-        else if (!solid && run >= 0) {
-          g.fillRect(run * px, cy * px, (cx - run) * px, px);
-          run = -1;
+    //
+    // ⚠️⚠️ TEXTURE WITH RESTRAINT. The readability contract in a 500-enemy game is
+    // that you know INSTANTLY what blocks you, and the flat navy bar did that
+    // perfectly — it was the least finished thing on screen and also the most
+    // legible. So the rooftop texture is stamped THROUGH the wall mask and then
+    // crushed 72% toward near-black: the silhouette and the value separation
+    // from the floor are untouched, and the detail only exists inside it. If a
+    // future pass makes walls lighter or busier, that is a gameplay regression
+    // wearing an art improvement's coat.
+    const roof = ART.wall[WALL_FOR[world.mapKey]];
+    const wallRuns = (ctx) => {
+      for (let cy = 0; cy < N; cy++) {
+        let run = -1;
+        for (let cx = 0; cx <= N; cx++) {
+          const solid = cx < N && world.cost[cy * N + cx] === WORLD.WALL_COST;
+          if (solid && run < 0) run = cx;
+          else if (!solid && run >= 0) {
+            ctx.fillRect(run * px, cy * px, (cx - run) * px, px);
+            run = -1;
+          }
         }
       }
+    };
+    if (roof) {
+      const wc = document.createElement('canvas');
+      wc.width = GROUND_PX; wc.height = GROUND_PX;
+      const wg = wc.getContext('2d');
+      wg.fillStyle = '#000';
+      wallRuns(wg);
+      wg.globalCompositeOperation = 'source-in';       // keep only the wall shape
+      wg.drawImage(roof, 0, 0, GROUND_PX, GROUND_PX);
+      wg.globalCompositeOperation = 'source-atop';     // and darken only that shape
+      wg.fillStyle = 'rgba(18,20,30,0.72)';
+      wg.fillRect(0, 0, GROUND_PX, GROUND_PX);
+      g.drawImage(wc, 0, 0);
+    } else {
+      g.fillStyle = '#22242c';
+      wallRuns(g);
     }
     // a lit top edge on every wall, so buildings read as blocks not holes
     g.fillStyle = '#5a5f70';
