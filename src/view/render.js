@@ -17,13 +17,13 @@
 
 import {
   Application, Container, Sprite, ParticleContainer, Particle,
-  RenderTexture, Texture, Graphics,
+  RenderTexture, Texture, Graphics, Rectangle,
 } from '../../lib/pixi.min.mjs';
 import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH, COOP } from '../sim/tuning.js';
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
-import { ART, WALL_FOR, groundWash } from './art.js';
+import { ART, WALL_FOR, groundWash, PROP_CELLS, PROP_COLS, PROP_CELL } from './art.js';
 import { buildHeroCanvas } from './paperdoll.js';
 
 const GROUND_PX = 2048;
@@ -243,6 +243,32 @@ export class Renderer {
   }
 
   // ---- the arena, painted once ------------------------------------------
+
+  // ⚑ Swap the painted props in over the procedural ones. Called once, after
+  // loadArt() and before the first world exists.
+  //
+  // ⚠️ This SHADOWS entries in F rather than editing atlas.js. The procedural
+  // shapes stay exactly where they are and stay the fallback: if props.png
+  // fails to load, every prop still draws, because drawProps reads F[name] at
+  // draw time and F[name] is only replaced when there is something to replace
+  // it with. The 64px procedural cells were also being upscaled ~2x on screen
+  // (a relay is 5.6 world units at 22px/unit = ~123px); these cells are 192px.
+  applyPropArt() {
+    if (!ART.props) return 0;
+    const base = Texture.from(ART.props);
+    let n = 0;
+    for (let i = 0; i < PROP_CELLS.length; i++) {
+      const x = (i % PROP_COLS) * PROP_CELL;
+      const y = ((i / PROP_COLS) | 0) * PROP_CELL;
+      if (y + PROP_CELL > ART.props.height || x + PROP_CELL > ART.props.width) continue;
+      F[PROP_CELLS[i]] = new Texture({
+        source: base.source,
+        frame: new Rectangle(x, y, PROP_CELL, PROP_CELL),
+      });
+      n++;
+    }
+    return n;
+  }
 
   paintArena(world) {
     const c = document.createElement('canvas');

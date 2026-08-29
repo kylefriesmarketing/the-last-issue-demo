@@ -794,6 +794,7 @@ async function boot() {
   // that is uploaded once per district; an image that arrives late would leave
   // the whole match on the placeholder checkerboard with nothing to repaint it.
   await loadArt();
+  renderer.applyPropArt();
   juice = new Juice(renderer.stage, renderer.worldLayer);
 
   // ⚑ §6.2: the turned TALK. The sim emits (kind, line); the words live here.

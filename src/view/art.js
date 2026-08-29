@@ -34,9 +34,27 @@ export const ART = {
   ground: {},        // map key -> Image
   wall: {},          // 'roof' | 'struct' -> Image
   grain: null,       // newsprint + halftone, multiplied over the cover last
-  cover: null,       // the comic-cover background plate
+  covers: [],        // the comic-cover background plates — one is picked per run
+  props: null,       // 5x2 atlas: the five props, then the five turned
   ready: false,
 };
+
+// ⚑ The props atlas, in order. A 5-wide, 192px-cell sheet; these names shadow
+// the procedural frames of the same name in atlas.js.
+//
+// ⚠️ THE ART IS NEAR-GREYSCALE ON PURPOSE, and this is not a style choice. The
+// renderer TINTS every one of these at draw time, and for the five turned the
+// tint is the telegraph: red on WINDUP means an attack is coming, cream on
+// RECOVER means this is the punish window. That is the single most important
+// readability channel in an elite fight. Saturated art would multiply the
+// telegraph into mud. Colour comes from code here, exactly as it does for the
+// five hundred hollows.
+export const PROP_CELLS = [
+  'relay', 'shelter', 'cache', 'slab', 'civilian',
+  'eliteBrick', 'eliteSpeedster', 'eliteBlaster', 'eliteWarden', 'eliteStalker',
+];
+export const PROP_COLS = 5;
+export const PROP_CELL = 192;
 
 function one(src) {
   return new Promise((resolve) => {
@@ -54,15 +72,18 @@ export async function loadArt() {
   // loading would save ~1MB on a first visit and cost a repaint path plus a
   // window where the arena is a checkerboard — and paintArena is not async. The
   // whole set is ~4MB next to pixi's own 800KB; it is one load, once.
-  const [grain, cover, roof, struct, ...grounds] = await Promise.all([
+  const [grain, cover, cover2, props, roof, struct, ...grounds] = await Promise.all([
     one(`${BASE}grain.jpg`),
     one(`${BASE}cover.jpg`),
+    one(`${BASE}cover2.jpg`),
+    one(`${BASE}props.png`),
     one(`${BASE}wall-roof.jpg`),
     one(`${BASE}wall-struct.jpg`),
     ...MAPS.map((m) => one(`${BASE}ground-${m}.jpg`)),
   ]);
   ART.grain = grain;
-  ART.cover = cover;
+  ART.covers = [cover, cover2].filter(Boolean);
+  ART.props = props;
   ART.wall.roof = roof;
   ART.wall.struct = struct;
   MAPS.forEach((m, i) => { ART.ground[m] = grounds[i]; });

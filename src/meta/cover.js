@@ -84,9 +84,15 @@ export function drawCover(report, build, heroName, issueNumber) {
   // detail pushed to the edges and the bottom third — because the hero, the name
   // and the superlative all land in that void and they are drawn from the
   // player's own run. Art that competes with them would make the cover worse.
-  if (ART.cover) {
+  // ⚑ Two plates now, picked by the run's own SEED — so a given run always
+  // produces the same cover (you can re-share it and get the same image) while
+  // the shelf of them stops being the same street every time.
+  const plate = ART.covers.length
+    ? ART.covers[Math.abs(report.seed | 0) % ART.covers.length]
+    : null;
+  if (plate) {
     g.globalAlpha = 0.92;
-    g.drawImage(ART.cover, 0, 0, COVER_W, COVER_H);
+    g.drawImage(plate, 0, 0, COVER_W, COVER_H);
     g.globalAlpha = 1;
     // sink the plate so the ink on top still reads as ink
     g.fillStyle = turned ? 'rgba(26,12,14,0.42)' : 'rgba(12,14,22,0.34)';
