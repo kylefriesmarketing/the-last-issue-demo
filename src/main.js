@@ -16,6 +16,7 @@ import { swingingCount } from './sim/tokens.js';
 import { PA } from './sim/world.js';
 import { Renderer } from './view/render.js';
 import { Camera } from './view/camera.js';
+import { loadArt } from './view/art.js';
 import { Juice, pumpEvents } from './view/juice.js';
 import { Sfx } from './audio/sfx.js';
 import { Music } from './audio/music.js';
@@ -586,7 +587,11 @@ function showOffer() {
     if (cost > 0) foot += `<div class="cost">+${cost} CORRUPTION</div>`;
     if (!foot) foot = '<div style="opacity:.5">NO COST</div>';
 
+    // the atlas is 8 across; every card id maps to its own cell
+    const ix = -52 * (ci % 8);
+    const iy = -52 * Math.floor(ci / 8);
     el.innerHTML =
+      `<div class="cico" style="background-position:${ix}px ${iy}px"></div>` +
       `<div class="slot">${SLOT_NAME[c.slot]}${isFusion ? ' · FUSION' : ''}</div>` +
       `<div class="name">${c.name}</div>` +
       `<div class="grade">${GRADE_NAME[c.grade]}</div>` +
@@ -785,6 +790,10 @@ function updateHud() {
 
 async function boot() {
   await renderer.init(canvas);
+  // ⚠️ BEFORE the first paintArena. The ground textures are drawn into a canvas
+  // that is uploaded once per district; an image that arrives late would leave
+  // the whole match on the placeholder checkerboard with nothing to repaint it.
+  await loadArt();
   juice = new Juice(renderer.stage, renderer.worldLayer);
 
   // ⚑ §6.2: the turned TALK. The sim emits (kind, line); the words live here.
@@ -792,9 +801,12 @@ async function boot() {
   const speechWho = document.getElementById('speechwho');
   const speechLine = document.getElementById('speechline');
   let speechTimer = 0;
+  const speechPic = document.getElementById('speechpic');
   juice.onSpeak = (kind, line) => {
     const rows = ELITE_LINES[kind];
     if (!rows || !rows[line]) return;
+    // 5 busts in a 310px strip; -62px per cell
+    speechPic.style.backgroundPosition = `${-62 * (kind % 5)}px 0`;
     speechWho.textContent = ELITE_SPEAKER[kind];
     speechLine.textContent = rows[line].replace('{NAME}',
       currentHero ? currentHero.name : 'stranger');

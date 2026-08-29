@@ -11,6 +11,7 @@
 
 import { RESULT } from '../sim/run.js';
 import { GRADE_NAME, SLOT_NAME } from '../sim/cards.js';
+import { ART } from '../view/art.js';
 
 export const COVER_W = 1080;
 export const COVER_H = 1920;
@@ -73,17 +74,32 @@ export function drawCover(report, build, heroName, issueNumber) {
   c.width = COVER_W;
   c.height = COVER_H;
   const g = c.getContext('2d');
+  const turned = report.result === RESULT.TURNED;
 
   // --- paper ---
   g.fillStyle = PALETTE.paper;
   g.fillRect(0, 0, COVER_W, COVER_H);
+
+  // ⚑ The painted plate. It was generated with a deliberately EMPTY middle —
+  // detail pushed to the edges and the bottom third — because the hero, the name
+  // and the superlative all land in that void and they are drawn from the
+  // player's own run. Art that competes with them would make the cover worse.
+  if (ART.cover) {
+    g.globalAlpha = 0.92;
+    g.drawImage(ART.cover, 0, 0, COVER_W, COVER_H);
+    g.globalAlpha = 1;
+    // sink the plate so the ink on top still reads as ink
+    g.fillStyle = turned ? 'rgba(26,12,14,0.42)' : 'rgba(12,14,22,0.34)';
+    g.fillRect(0, 0, COVER_W, COVER_H);
+  }
   // aged newsprint speckle — cheap, and it stops the flat fill reading as a bug
   g.fillStyle = 'rgba(20,18,26,0.05)';
   for (let i = 0; i < 2600; i++) {
     g.fillRect((Math.random() * COVER_W) | 0, (Math.random() * COVER_H) | 0, 2, 2);
   }
+  // ⚑ the halftone press grain goes on LAST, in printCover below — a print
+  // artefact sits on top of the ink, not under it.
 
-  const turned = report.result === RESULT.TURNED;
   const accent = turned ? PALETTE.blood : PALETTE.gold;
 
   // --- masthead ---
@@ -282,6 +298,21 @@ export function drawCover(report, build, heroName, issueNumber) {
   g.fillStyle = '#8d8698';
   g.font = '600 20px ui-monospace, monospace';
   g.fillText(`SEED ${report.seed}`, COVER_W - 54, COVER_H - 34);
+
+  // ⚑ THE PRESS GRAIN GOES ON LAST. It is a printing artefact — halftone rosette,
+  // paper fibre, uneven ink density — so it belongs ON TOP of the ink, over the
+  // masthead and the name and everything else. Multiplied, and quietly: the job
+  // is to stop the flat canvas fills reading as vector art, not to be noticed.
+  if (ART.grain) {
+    g.globalCompositeOperation = 'multiply';
+    g.globalAlpha = 0.30;
+    // drawn twice at different scales so the 1024px source does not show its own
+    // repeat rhythm when stretched over a 1080x1920 page
+    g.drawImage(ART.grain, 0, 0, COVER_W, COVER_H * 0.55);
+    g.drawImage(ART.grain, 0, COVER_H * 0.45, COVER_W, COVER_H * 0.55);
+    g.globalAlpha = 1;
+    g.globalCompositeOperation = 'source-over';
+  }
 
   return c;
 }

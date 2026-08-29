@@ -23,6 +23,7 @@ import { WORLD, SIM, TYPE, ST, TIER, TOKENS, BRICK, ARCH, COOP } from '../sim/tu
 import { swingVariant } from '../sim/crowd.js';
 import { PA } from '../sim/world.js';
 import { buildAtlas, F } from './atlas.js';
+import { ART, GROUND_FOR } from './art.js';
 import { buildHeroCanvas } from './paperdoll.js';
 
 const GROUND_PX = 2048;
@@ -254,10 +255,33 @@ export class Renderer {
     // placeholder floor can carry the light signature — it costs nothing.
     g.fillStyle = '#3b3630';
     g.fillRect(0, 0, GROUND_PX, GROUND_PX);
-    g.fillStyle = '#453f37';
-    for (let y = 0; y < GROUND_PX; y += 128) {
-      for (let x = 0; x < GROUND_PX; x += 128) {
-        if (((x + y) / 128) % 2 === 0) g.fillRect(x, y, 128, 128);
+
+    // ⚑ The authored surface, if it loaded. Stretched ONCE across the whole
+    // 2048px canvas rather than tiled — the arena is a fixed 2048 square, so
+    // there is no repeat and therefore no seam to hide, which is the usual
+    // reason a generated texture looks generated.
+    const surf = ART[GROUND_FOR[world.mapKey] || 'ground'];
+    if (surf) {
+      g.drawImage(surf, 0, 0, GROUND_PX, GROUND_PX);
+      // ⚠️ tint AFTER, not baked into the texture. Both surfaces were generated
+      // flat-lit with no shadow direction so this one multiply carries §2.1's
+      // golden hour, and a future map can pick its own hour for free.
+      g.globalCompositeOperation = 'multiply';
+      // ⚠️ 0.62 of (196,150,96) was captured and rejected: the plaza read as Mars.
+      // The texture is already warm brown, so a strong warm multiply compounds
+      // instead of tinting. A weaker, greyer multiply plus a cool wash reads as
+      // dusty late light, which is what §2.1 actually asks for.
+      g.fillStyle = 'rgba(178,158,132,0.46)';
+      g.fillRect(0, 0, GROUND_PX, GROUND_PX);
+      g.globalCompositeOperation = 'source-over';
+      g.fillStyle = 'rgba(30,30,42,0.34)';
+      g.fillRect(0, 0, GROUND_PX, GROUND_PX);
+    } else {
+      g.fillStyle = '#453f37';
+      for (let y = 0; y < GROUND_PX; y += 128) {
+        for (let x = 0; x < GROUND_PX; x += 128) {
+          if (((x + y) / 128) % 2 === 0) g.fillRect(x, y, 128, 128);
+        }
       }
     }
 

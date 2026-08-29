@@ -66,7 +66,16 @@
     background: rgba(10,12,18,0.82); border: 1px solid rgba(243,234,216,0.2);
     border-radius: 3px; display: none; pointer-events: none;
   }
-  #speech.on { display: block; }
+  #speech.on { display: flex; align-items: center; gap: 14px; text-align: left; }
+  /* ⚑ the only enemy the game names gets a face. One 5-cell atlas, framed by
+     background-position — no per-elite request and no <img> to fail. */
+  #speechpic {
+    flex: 0 0 62px; width: 62px; height: 62px;
+    background-image: url(./assets/elites.png);
+    background-size: 310px 62px; background-repeat: no-repeat;
+    filter: drop-shadow(0 2px 5px rgba(0,0,0,.6));
+  }
+  #speechtext { flex: 1; min-width: 0; }
   #speechwho {
     display: block; font-size: 10px; letter-spacing: 2.5px; color: var(--accent);
     margin-bottom: 3px;
@@ -102,6 +111,14 @@
     display: flex; flex-direction: column; transition: transform .09s ease, border-color .09s ease;
   }
   .card:hover { transform: translateY(-5px); border-color: var(--accent); }
+  /* ⚑ 37 icons in ONE 8x5 atlas, framed by background-position. 37 files would
+     be 37 requests for the same bytes, and the offer screen shows three at once. */
+  .card .cico {
+    width: 52px; height: 52px; margin: 2px 0 6px; align-self: flex-start;
+    background-image: url(./assets/icons.png);
+    background-size: 416px 260px; background-repeat: no-repeat;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,.55));
+  }
   .card .slot { font-size: 10px; letter-spacing: 2px; opacity: .55; }
   .card .name {
     font-family: Impact, "Arial Black", sans-serif; font-size: 25px; letter-spacing: 1px;
@@ -397,6 +414,16 @@
   #deploy { background: var(--accent); color: #14171f; border: none; padding: 12px 40px; }
   #cbar .hint { font-size: 11px; opacity: .5; letter-spacing: 1px; }
 
+  /* ⚑ The painted key art, sunk under a gradient so the type stays the loudest
+     thing on the screen. The image is decoration; the sentence is the pitch. */
+  #title::before {
+    content: ''; position: absolute; inset: 0; z-index: -1;
+    background-image:
+      linear-gradient(to bottom, rgba(20,23,31,.55) 0%, rgba(20,23,31,.86) 58%, rgba(20,23,31,.97) 100%),
+      url(./assets/keyart.jpg);
+    background-size: cover, cover;
+    background-position: center 34%, center 34%;
+  }
   #title {
     position: fixed; inset: 0; display: flex; flex-direction: column;
     align-items: center; justify-content: center; text-align: center;
@@ -425,7 +452,7 @@
 <div id="obj">OBJECTIVE<div id="objbar"><div id="objfill"></div></div></div>
 <div id="hpbar"><div id="hpfill"></div></div>
 <div id="corrlabel">CORRUPTION 0</div>
-<div id="speech"><span id="speechwho"></span><span id="speechline"></span></div>
+<div id="speech"><div id="speechpic"></div><div id="speechtext"><span id="speechwho"></span><span id="speechline"></span></div></div>
 <div id="corr"><div id="corrfill"></div></div>
 <div id="kit" class="panel" style="left:50%;bottom:84px;transform:translateX(-50%);min-width:340px;text-align:center;white-space:normal"></div>
 
