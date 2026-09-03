@@ -50,6 +50,13 @@ export function step(world) {
     return;
   }
 
+  // ⚠️ world.kitOpen does NOT halt the sim. The loop that draws the choice stops
+  // stepping (main.js, same as PHASE.OFFER) — but the SIM must always be able to
+  // run, or a headless test, a soak or a replay deadlocks the moment a scripted
+  // hero walks over a crate. The first version returned here and three city
+  // tests caught it: civilians stopped arriving, an abandoned shelter never fell.
+  if (world.kitGrace > 0) world.kitGrace--;
+
   // ⚑ CO-OP: every hero ticks, in id order — deterministic under lockstep.
   // The LEAD is the lowest-numbered hero still standing; every system that used
   // to say "the player" and can only take one answer takes that one.

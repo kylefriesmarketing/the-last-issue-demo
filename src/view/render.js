@@ -439,6 +439,13 @@ export class Renderer {
       // LOITER/SEEK: alpha 0, and the parting crowd is the only tell, exactly
       // as §6.2 writes it. WINDUP flashes red like every other telegraph.
       let tex = look.tex, scale = look.scale, tint = look.tint, alpha2 = 1;
+      // ⚑ A FIELD KIT reads differently from the objective's cache even though
+      // they share a type and a sprite: brighter, and it breathes. You should be
+      // able to tell "that is an upgrade" from across the arena.
+      if (ty === TYPE.CACHE && world.arch[i] === 1) {
+        tint = 0xbfffe0;
+        scale *= 1.18 + Math.sin(world.tick * 0.09) * 0.07;
+      }
       if (world.type[i] === TYPE.TURNED) {
         const el = ELITE_LOOK[world.arch[i]] || ELITE_LOOK[0];
         tex = el.tex; scale = el.scale; tint = el.tint;

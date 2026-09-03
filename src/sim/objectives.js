@@ -27,6 +27,7 @@ import { findOpenNear } from './arena.js';
 import { atan2Brad } from './lut.js';
 import { seedCrowd } from './spawn.js';
 import { buildStaticField, staticSample } from './flow.js';
+import { KIT_RULES, rollKit } from './kits.js';
 import { wakeAround } from './run.js';
 import { placeElite, ELITES, ELITE_ORDER } from './elites.js';
 
@@ -146,6 +147,60 @@ function setupHold(world, p) {
 }
 
 // ⚑ SUPPLY / SIGNAL. No rescues, no relay — a timer and your own greed.
+// Field-kit crates, on EVERY mission regardless of objective. They reuse
+// TYPE.CACHE with arch = 1 rather than taking a new entity type: a field kit IS
+// a supply crate, it draws with the same sprite, and the objective's own cache
+// scan filters on arch === 0 so the two can never be confused.
+// Is this crate a field kit (true) or the objective's own cache (false)?
+// ⚠️ Every scan over TYPE.CACHE must go through one of these two. The type is
+// shared so the sprite and the prop layer are shared; the MEANING is not.
+export function isKit(world, i) { return world.arch[i] === 1; }
+export function isObjectiveCache(world, i) { return world.arch[i] === 0; }
+
+export function setupKits(world, p) {
+  // THE BANK's DEEPER POCKETS adds crates; it never makes them richer.
+  const n = Math.min(world.kitIds.length, KIT_RULES.perMission + (world.kitsBonus | 0));
+  world.kitN = 0;
+  for (let i = 0; i < n; i++) {
+    if (!findOpenNear(world, world.px[p], world.py[p], KIT_RULES.minR, KIT_RULES.maxR)) continue;
+    const id = fixture(world, TYPE.CACHE, world.openX, world.openY, 1);
+    if (id < 0) continue;
+    world.arch[id] = 1;
+    world.kitIds[world.kitN++] = id;
+  }
+}
+
+// Walk onto one and the choice opens. Checked for every living hero, so it
+// works in co-op and on any objective.
+export function kitUpdate(world) {
+  if (world.kitOpen || world.kitGrace > 0 || world.kitN === 0) return;
+  const r = KIT_RULES.pickupR + WORLD.PLAYER_R;
+  const r2 = r * r;
+  // ⚠️ Walks world.kitIds, NOT the entity list. This runs every tick and the
+  // first version scanned all ~2000 slots to find three crates — the p99 budget
+  // test noticed immediately.
+  for (let k = 0; k < world.kitN; k++) {
+    const i = world.kitIds[k];
+    if (!world.alive[i] || world.type[i] !== TYPE.CACHE || world.arch[i] !== 1) {
+      world.kitIds[k] = world.kitIds[--world.kitN];   // recycled out from under us
+      k--;
+      continue;
+    }
+    for (let p = 0; p < world.playerCount; p++) {
+      if (world.hp[p] <= 0) continue;
+      const dx = world.px[i] - world.px[p];
+      const dy = world.py[i] - world.py[p];
+      if (dx * dx + dy * dy > r2) continue;
+      world.emit(EV.CACHE_TAKEN, world.px[i], world.py[i], 0, 2, i);
+      world.kill(i);
+      world.kitIds[k] = world.kitIds[--world.kitN];
+      wakeAround(world, world.px[i], world.py[i], KIT_RULES.wake);
+      rollKit(world, p);
+      return;
+    }
+  }
+}
+
 function setupCaches(world, p, T) {
   world.objTotal = T.caches;
   world.objTimer = secToTicks(T.seconds);
@@ -292,7 +347,9 @@ function cacheUpdate(world, p) {
   const r = T.radius + WORLD.PLAYER_R;
   const r2 = r * r;
   for (let i = 0; i < world.hi; i++) {
-    if (!world.alive[i] || world.type[i] !== TYPE.CACHE) continue;
+    // arch === 1 is a FIELD KIT, not this objective's cache. Without this
+    // filter a supply run would complete itself by walking over the upgrades.
+    if (!world.alive[i] || world.type[i] !== TYPE.CACHE || world.arch[i] !== 0) continue;
     const dx = world.px[i] - world.px[p];
     const dy = world.py[i] - world.py[p];
     if (dx * dx + dy * dy > r2) continue;

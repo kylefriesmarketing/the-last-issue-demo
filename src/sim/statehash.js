@@ -68,9 +68,12 @@ export function stateHash(world) {
     h = mix(h, world.pKills[p]);
     h = mix(h, world.pDamageDealt[p]);
     h = mix(h, world.pRevive[p]);
+    h = mix(h, world.pKitsTaken[p]);
+    for (let k = 0; k < 16; k++) h = mix(h, world.pKit[p * 16 + k]);
   }
 
   h = mix(h, world.offerSeat | (world.phase << 8) | (world.mission << 16));
+  h = mix(h, world.kitOpen | ((world.kitFor + 1) << 4) | (world.kitA << 8) | (world.kitB << 16));
 
   // RNG cursor: two runs that produce the same positions by consuming a different
   // number of random draws are NOT the same run, and will diverge later.

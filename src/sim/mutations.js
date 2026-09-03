@@ -168,6 +168,33 @@ function rollCorruptionCost(world, cardIndex) {
 // Cost comes from the offer slot the player clicked, not from a fresh roll.
 export function costOfOfferSlot(world, k) { return world.offerCost[k]; }
 
+// ⚑ THE BANK: agency over randomness, per §9.1. A reroll redraws the whole
+// offer; a banish removes ONE card and redraws only that slot. Both are charges
+// spent per run, both are sim state, and neither adds a single point of damage.
+export function rerollOffer(world, p, fortune) {
+  if (!world.pRerolls[p]) return false;
+  world.pRerolls[p]--;
+  rollOffer(world, p, fortune);
+  return true;
+}
+
+export function banishCard(world, p, slot, fortune) {
+  if (!world.pBanishes[p] || slot < 0 || slot >= world.offerN) return false;
+  world.pBanishes[p]--;
+  // ⚠️ Redraws the WHOLE offer until the banished card is absent, rather than
+  // replacing one slot. rollOffer builds an offer as a deduped SET; it is not
+  // re-entrant per slot, and faking that would duplicate its pity and grade
+  // logic in a second place.
+  const banished = world.offerIds[slot];
+  for (let guard = 0; guard < 24; guard++) {
+    rollOffer(world, p, fortune);
+    let clean = true;
+    for (let k = 0; k < world.offerN; k++) if (world.offerIds[k] === banished) clean = false;
+    if (clean) break;
+  }
+  return true;
+}
+
 export function takeCard(world, p, cardIndex, offerSlot) {
   const card = ALL[cardIndex];
   const slot = p * 5 + card.slot;

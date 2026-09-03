@@ -14,6 +14,7 @@ import { STAT, STAT_BASE, FLAG, CHASSIS, ORIGIN_ORDER, ORIGIN_KIT } from './tuni
 import { ALL } from './cards.js';
 import { ATTR, ATTRIBUTES, TRAITS, TRAIT_SLOTS } from './attributes.js';
 import { MAX_PLAYERS } from './world.js';
+import { applyKits } from './kits.js';
 
 export const STAT_COUNT = STAT.COUNT;
 
@@ -136,6 +137,15 @@ export function recomputeStats(world, p) {
     world.pStat[base + STAT.MOVE_SPEED_MUL] *= 1 + (okit.statMul - 1) * 0.5;
     world.pStat[base + STAT.MAX_HP] += 24;
   }
+
+  // 5. FIELD KITS, last, so a kit multiplies the finished number rather than
+  // being diluted by everything applied after it.
+  applyKits(world, p, base, applyMods);
+
+  // 6. THE BANK's A BETTER CLASS OF LUCK. Folded here rather than written into
+  // pStat at world build, because this function rebuilds the block from scratch
+  // every time anything changes and would erase it.
+  world.pStat[base + STAT.FORTUNE] += world.bankFortune | 0;
 
   world.pFlags[p] = flags;
 

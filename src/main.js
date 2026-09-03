@@ -22,6 +22,7 @@ import { Sfx } from './audio/sfx.js';
 import { Music } from './audio/music.js';
 import { PHASE, runReport } from './sim/run.js';
 import { takeCard, buildSummary, addCorruption, rollOffer } from './sim/mutations.js';
+import { FIELD_KITS, KIT_COUNT, takeKit } from './sim/kits.js';
 import {
   hostRoom, joinRoom, packInput, unpackInput, MAX_SEATS, COOP_HALF_DIAG,
 } from './net/net.js';
@@ -40,6 +41,7 @@ import { recomputeStats } from './sim/stats.js';
 import { applyOriginStart } from './sim/origins.js';
 import { PALETTES } from './meta/creator.js';
 import { KITS } from './sim/chassis.js';
+import { UPGRADES, loadBank, rankOf, nextCost, buy, bankRun, bankPerks } from './meta/bank.js';
 import { SIGNATURE, SIGNATURE_ORDER } from './sim/tuning.js';
 import { sigCooldownTicks } from './sim/signatures.js';
 import { logRun, pickWinRates } from './meta/instrument.js';
@@ -52,6 +54,11 @@ const titleEl = document.getElementById('title');
 const hpEl = document.getElementById('hpfill');
 const kitEl = document.getElementById('kit');
 const partyEl = document.getElementById('party');
+// ⚠️ #fieldkit, NOT #kit — the chassis-kit HUD panel already owns that id, and
+// getElementById handed this the panel until the class string gave it away.
+const kitEl2 = document.getElementById('fieldkit');
+const kitCardsEl = document.getElementById('kitcards');
+const kitHeldEl = document.getElementById('kitheld');
 const coopBtn = document.getElementById('coopbtn');
 const skipEl = document.getElementById('skip');
 
@@ -190,6 +197,71 @@ function readInput() {
   return { ax, ay, frameIn };
 }
 
+// ⚑ FIELD KITS. The crate opens a two-card choice and the LOOP stops stepping
+// while it is up — the sim itself never halts (see step.js), so a headless run
+// or a replay cannot deadlock on an unanswered pick.
+function showKit() {
+  overlayShown = true;
+  kitCardsEl.textContent = '';
+  const held = world.pKit;
+  const base = world.kitFor * KIT_COUNT;
+  const pair = [world.kitA, world.kitB];
+  for (let n = 0; n < 2; n++) {
+    const k = FIELD_KITS[pair[n]];
+    const el = document.createElement('div');
+    el.className = 'kcard';
+    const ix = -54 * (k.icon % 8);
+    const iy = -54 * Math.floor(k.icon / 8);
+    const have = held[base + pair[n]];
+    el.innerHTML =
+      `<div class="kico" style="background-position:${ix}px ${iy}px"></div>` +
+      `<div class="kname">${k.name}</div>` +
+      `<div class="ktext">${k.text}</div>` +
+      (have ? `<div class="khave">ALREADY HOLDING ${have} — THIS ONE STACKS</div>` : '') +
+      `<div class="kkey">[${n + 1}]</div>`;
+    el.addEventListener('click', () => chooseKit(n));
+    kitCardsEl.appendChild(el);
+  }
+  kitEl2.classList.add('on');
+}
+
+function chooseKit(which) {
+  if (!world.kitOpen) return;
+  if (net) {
+    // co-op: the pick is a COMMAND, applied from the host's echo like every
+    // other input, so all four clients take it on the same tick.
+    if (world.kitFor !== mySeat) return;
+    netQ.push(['g', which]);
+    return;
+  }
+  applyKit(mySeat, which);
+}
+
+// The ONE place a kit reaches the sim. Both the solo click and the networked
+// echo land here, so a rule added to one path cannot be missing from the other.
+function applyKit(seat, which) {
+  if (!world.kitOpen || world.kitFor !== seat) return;
+  takeKit(world, seat, which, recomputeStats);
+  world.kitGrace = 18;              // do not re-trip the crate you are standing on
+  kitEl2.classList.remove('on');
+  overlayShown = false;
+  updateKitHeld();
+}
+
+// A quiet list of what you are carrying this mission. It is bottom-left and
+// small on purpose: it is a reminder, not a HUD panel.
+function updateKitHeld() {
+  if (!world) return;
+  let h = '';
+  const base = mySeat * KIT_COUNT;
+  for (let i = 0; i < KIT_COUNT; i++) {
+    const n = world.pKit[base + i];
+    if (n) h += `<div class="kh">${FIELD_KITS[i].name}${n > 1 ? ` ×${n}` : ''}</div>`;
+  }
+  kitHeldEl.innerHTML = h;
+  kitHeldEl.classList.toggle('on', h.length > 0);
+}
+
 // ---- setup ---------------------------------------------------------------
 
 function setPopulation(n) {
@@ -221,6 +293,20 @@ function newWorld(mapKey, objective) {
   // overwrites them with what the run has become. The other way round and every
   // card you took is wiped the moment you cross the map.
   applyCarry(w, 0, carry, recomputeStats);
+  // ⚑ THE BANK's perks, handed to the sim as plain numbers — sim/ never imports
+  // meta/. Charges are per RUN, so they are only granted on a fresh one.
+  const perks = bankPerks(bank);
+  w.kitsBonus = perks.kits;
+  w.cleanFirst = perks.cleanFirst ? 1 : 0;
+  if (!carry) {
+    w.pRerolls[0] = perks.rerolls;
+    w.pBanishes[0] = perks.banishes;
+  } else {
+    w.pRerolls[0] = carry.rerolls | 0;
+    w.pBanishes[0] = carry.banishes | 0;
+  }
+  w.bankFortune = perks.fortune;
+  recomputeStats(w, 0);
   const s = arenaStart(w, w.mapKey);
   // a starting crowd, so the first thing you see is a horde rather than an
   // empty plaza filling up over twenty seconds — rolled with the MISSION's
@@ -233,6 +319,7 @@ function newWorld(mapKey, objective) {
 function restart(mapKey, objective) {
   hideOverlays();
   coopBtn.classList.remove('on');
+  bankBtn.classList.remove('on');
   world = newWorld(mapKey, objective);
   renderer.paintArena(world);
   cam.init = false;
@@ -288,8 +375,11 @@ function advance(frameTime, t, draw) {
 
   // The offer and the run-end card own the screen: the sim holds while they are
   // up, but the frame keeps rendering so the arena stays behind them.
-  const halted = world.phase !== PHASE.MISSION;
-  if (halted && !overlayShown) showOverlayFor(world.phase);
+  // ⚠️ kitOpen halts the LOOP, never the sim. step.js deliberately keeps running
+  // so a headless run cannot deadlock on a choice nobody is there to answer.
+  const halted = world.phase !== PHASE.MISSION || world.kitOpen;
+  if (world.kitOpen && !overlayShown) showKit();
+  else if (halted && !overlayShown) showOverlayFor(world.phase);
 
   if (!paused && !halted) {
     acc += frameTime;
@@ -322,7 +412,8 @@ function advance(frameTime, t, draw) {
     // Checking only at the top of the frame shows the offer a frame late, which
     // is invisible in play and wrong under the harness — the run-end capture read
     // an un-drawn canvas.
-    if (world.phase !== PHASE.MISSION && !overlayShown) showOverlayFor(world.phase);
+    if (world.kitOpen && !overlayShown) showKit();
+    else if (world.phase !== PHASE.MISSION && !overlayShown) showOverlayFor(world.phase);
   }
 
   lastAlpha = paused ? 1 : Math.min(1, acc / DT);
@@ -360,7 +451,8 @@ function advanceNet(frameTime, t, draw) {
   }
   if (steps === SIM.MAX_STEPS) acc = 0;
 
-  if (world.phase !== PHASE.MISSION && !overlayShown && !netOver) showOverlayFor(world.phase);
+  if (world.kitOpen && !overlayShown) showKit();
+  else if (world.phase !== PHASE.MISSION && !overlayShown && !netOver) showOverlayFor(world.phase);
 
   cam.update(world, frameTime, aim.ax, aim.ay, mySeat);
   juice.update(frameTime, world.globalFreeze > 0);
@@ -381,8 +473,10 @@ const netSink = {
   apply(seat, cmd) {
     if (cmd[0] === 'i') { unpackInput(cmd[1], netScratch); applyInput(world, seat, netScratch); }
     else if (cmd[0] === 'c') netTakeCard(seat, cmd[1], cmd[2]);
+    else if (cmd[0] === 'g') applyKit(seat, cmd[1]);
   },
   step() {
+    if (world.kitOpen) return;        // the room waits while somebody chooses
     // ⚠️ The world FREEZES during an offer instead of the loop stopping. Every
     // client sees the phase flip on the same tick (it is sim state), so they all
     // freeze together and the wire keeps carrying card picks. Stopping the loop
@@ -653,16 +747,29 @@ function showMap(events) {
   overlayShown = true;
   mapUI.show(events);
   if (!net) coopBtn.classList.add('on');
+  if (!net) bankBtn.classList.add('on');
 }
 
 // slot name → index into pSlotCard/pSlotRank, matching CARDS.SLOTS order.
 const SLOT_INDEX = { STRIKE: 0, MOVE: 1, SIGNATURE: 2, AURA: 3, BODY: 4 };
 
 document.getElementById('skip').addEventListener('click', () => choose(-1, -1));
+document.getElementById('kitskip').addEventListener('click', () => chooseKit(-1));
 
 function showRunEnd() {
   overlayShown = true;
   const report = runReport(world, mySeat);
+  // ⚑ BANKED ON EVERY RUN, WON OR LOST. §7.6 wants a loss to cost 8-12 minutes;
+  // a loss that also pays NOTHING costs the player their willingness to start
+  // again. A loss banks 60%, so the walk back is never worth nothing.
+  const won = report.result === 1;              // RESULT.DAWN
+  const banked = bankRun(bank, report.salvage, won);
+  const bankLine = document.getElementById('bankline');
+  if (bankLine) {
+    bankLine.textContent = banked > 0
+      ? `+${banked} SALVAGE BANKED  ·  ${bank.salvage} WAITING AT THE BANK`
+      : `${bank.salvage} SALVAGE WAITING AT THE BANK`;
+  }
   const build = buildSummary(world, 0);
   const name = currentHero ? currentHero.name : heroNameFor(world.seed);
   const epithet = earnedEpithet(report);
@@ -695,16 +802,19 @@ function objectiveGuide(world) {
   if (world.objKind === OBJ.PURGE) target = world.relayId;
   else if (world.objKind === OBJ.HUNT) target = world.huntId;
   else if (world.shelterId >= 0) target = world.shelterId;
-  else target = nearestOfType(world, TYPE.CACHE);
+  // ⚠️ the objective arrow points at the MISSION's cache. A field kit is the
+  // same TYPE and would hijack the marker away from what you were sent to do.
+  else target = nearestOfType(world, TYPE.CACHE, (i) => world.arch[i] === 0);
   if (target < 0 || !world.alive[target]) return '';
   const d = Math.hypot(world.px[target] - world.px[mySeat], world.py[target] - world.py[mySeat]);
   return `  ·  ${d.toFixed(0)}m`;
 }
 
-function nearestOfType(world, type) {
+function nearestOfType(world, type, filter) {
   let best = -1, bd = Infinity;
   for (let i = 0; i < world.hi; i++) {
     if (!world.alive[i] || world.type[i] !== type) continue;
+    if (filter && !filter(i)) continue;
     const d = (world.px[i] - world.px[mySeat]) ** 2 + (world.py[i] - world.py[mySeat]) ** 2;
     if (d < bd) { bd = d; best = i; }
   }
@@ -883,6 +993,45 @@ async function boot() {
 }
 
 let creator = null;
+
+// ---- THE BANK ------------------------------------------------------------
+//
+// ⚑ §9.1: ~70% unlocks, ~30% offer quality, ~0% raw stats. See meta/bank.js for
+// why, and for the one rule that matters most — NOTHING IS GATED AWAY. Every
+// chassis, origin, signature and weapon that works today works on a fresh save.
+const bank = loadBank();
+const bankEl = document.getElementById('bank');
+const bankBtn = document.getElementById('bankbtn');
+const bankGrid = document.getElementById('bankgrid');
+
+function renderBank() {
+  document.getElementById('bankbar').textContent = `${bank.salvage} SALVAGE`;
+  document.getElementById('bankstats').textContent =
+    `${bank.runs} NIGHT${bank.runs === 1 ? '' : 'S'} WALKED  ·  ${bank.lifetime} EARNED IN ALL  ·  BEST HAUL ${bank.best}`;
+  bankGrid.textContent = '';
+  for (const u of UPGRADES) {
+    const r = rankOf(bank, u.key);
+    const cost = nextCost(bank, u.key);
+    const can = cost >= 0 && bank.salvage >= cost;
+    const el = document.createElement('div');
+    el.className = `bcard${cost < 0 ? ' maxed' : ''}${can ? ' can' : ''}`;
+    let pips = '';
+    for (let i = 0; i < u.max; i++) pips += i < r ? '&#9679; ' : '&#9675; ';
+    el.innerHTML =
+      `<div class="bname">${u.name}</div>` +
+      `<div class="bpips">${pips}</div>` +
+      `<div class="btext">${u.text}</div>` +
+      `<div class="bnote">${u.note}</div>` +
+      `<div class="bcost ${cost < 0 ? '' : can ? 'yes' : 'no'}">` +
+      `${cost < 0 ? 'FULLY WORKED' : `${cost} SALVAGE`}</div>`;
+    if (can) el.addEventListener('click', () => { if (buy(bank, u.key)) renderBank(); });
+    bankGrid.appendChild(el);
+  }
+}
+
+function openBank() { renderBank(); bankEl.classList.add('on'); }
+bankBtn.addEventListener('click', openBank);
+document.getElementById('bankout').addEventListener('click', () => bankEl.classList.remove('on'));
 
 titleEl.addEventListener('click', () => {
   titleEl.style.display = 'none';

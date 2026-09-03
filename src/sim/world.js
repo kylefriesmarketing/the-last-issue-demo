@@ -108,6 +108,23 @@ export class World {
     this.pIframe = new Uint8Array(MAX_PLAYERS);
     this.pRevive = new Uint16Array(MAX_PLAYERS);    // co-op: ticks of pickup done
     this.offerSeat = 0;                             // co-op: who is choosing a card
+    // FIELD KITS. Mission-scoped, so none of this enters carry or the cover.
+    this.pKit = new Uint8Array(MAX_PLAYERS * 16);   // stacks held, by kit index
+    this.pKitsTaken = new Int32Array(MAX_PLAYERS);
+    this.kitOpen = 0;                               // a choice is up: the sim HOLDS
+    this.kitFor = -1;                               // whose choice it is
+    this.kitA = 0;
+    this.kitB = 1;
+    this.kitGrace = 0;
+    this.kitIds = new Int16Array(8);   // ⚠️ the crates, so the tick never scans
+    this.kitN = 0;
+    // THE BANK's perks, written by main.js at world build. The sim never reads
+    // meta/ — it is handed the numbers.
+    this.pRerolls = new Uint8Array(MAX_PLAYERS);
+    this.pBanishes = new Uint8Array(MAX_PLAYERS);
+    this.kitsBonus = 0;
+    this.cleanFirst = 0;
+    this.bankFortune = 0;           // ⚠️ an INPUT to recomputeStats, never a poke
     this.pHurtCd = new Uint8Array(MAX_PLAYERS);
     this.pBufAttack = new Uint8Array(MAX_PLAYERS);  // input buffer: ticks of validity left
     this.pBufGrab = new Uint8Array(MAX_PLAYERS);

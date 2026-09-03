@@ -145,7 +145,11 @@
   #skip:hover { color: var(--ink); border-color: #6a7186; }
 
   /* ---- run end ---- */
-  #covershot { max-height: 78vh; box-shadow: 0 18px 60px rgba(0,0,0,.7); }
+  #covershot { max-height: 72vh; box-shadow: 0 18px 60px rgba(0,0,0,.7); }
+  /* the one number that means the next run starts better than this one did */
+  #bankline {
+    margin-top: 12px; font-size: 12.5px; letter-spacing: 2px; color: var(--accent);
+  }
   #runend .again {
     margin-top: 20px; background: var(--accent); border: none; color: #14171f;
     padding: 12px 34px; font: inherit; font-weight: 700; font-size: 13px;
@@ -232,6 +236,109 @@
     letter-spacing: 1px;
   }
   #maproost:hover { color: var(--ink); border-color: #6a7186; }
+
+  /* ---- THE BANK: what outlives the hero ---- */
+  #bank {
+    position: fixed; inset: 0; z-index: 30; display: none;
+    background: rgba(8,9,14,0.95); backdrop-filter: blur(4px);
+    align-items: center; justify-content: center; flex-direction: column;
+    padding: 30px; overflow-y: auto;
+  }
+  #bank.on { display: flex; }
+  #bank h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 32px; letter-spacing: 3px;
+    margin: 0;
+  }
+  #bank .lead {
+    font-size: 11.5px; opacity: .5; letter-spacing: 1.5px; margin: 6px 0 4px; text-align: center;
+    max-width: 640px; line-height: 1.8;
+  }
+  #bankbar {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 40px; letter-spacing: 3px;
+    color: var(--accent); margin: 10px 0 4px;
+  }
+  #bankstats { font-size: 11px; opacity: .45; letter-spacing: 1.5px; margin-bottom: 24px; }
+  #bankgrid { display: flex; gap: 14px; flex-wrap: wrap; justify-content: center; max-width: 1080px; }
+  .bcard {
+    width: 246px; padding: 16px; background: #1b1e28;
+    border: 2px solid #3a3f4f; border-radius: 5px;
+    display: flex; flex-direction: column; transition: border-color .1s ease;
+  }
+  .bcard.can { cursor: pointer; }
+  .bcard.can:hover { border-color: var(--accent); }
+  .bcard.maxed { opacity: .5; }
+  .bcard .bname {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 20px; letter-spacing: 1px;
+    margin-bottom: 6px; line-height: 1.1;
+  }
+  .bcard .bpips { font-size: 13px; letter-spacing: 3px; color: var(--accent); margin-bottom: 8px; }
+  .bcard .btext { font-size: 12.5px; line-height: 1.6; opacity: .9; font-family: Georgia, serif; flex: 1; }
+  .bcard .bnote {
+    font-size: 10.5px; line-height: 1.5; opacity: .42; margin-top: 10px;
+    padding-top: 8px; border-top: 1px solid #333849; font-style: italic;
+  }
+  .bcard .bcost { margin-top: 10px; font-size: 12px; letter-spacing: 1px; }
+  .bcard .bcost.no { color: #7a5050; }
+  .bcard .bcost.yes { color: var(--accent); }
+  #bankout {
+    margin-top: 26px; background: none; border: 1px solid var(--accent); color: var(--accent);
+    padding: 10px 26px; font: inherit; font-size: 12.5px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 2px;
+  }
+  #bankbtn {
+    position: fixed; left: 18px; top: 16px; z-index: 26; display: none;
+    background: rgba(10,12,18,0.8); border: 1px solid #444a5c; color: #b9c0d0;
+    padding: 8px 18px; font: inherit; font-size: 11.5px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 2px;
+  }
+  #bankbtn.on { display: block; }
+  #bankbtn:hover { color: var(--accent); border-color: var(--accent); }
+
+  /* ---- FIELD KITS: the mid-mission pick ---- */
+  #fieldkit {
+    position: fixed; inset: 0; z-index: 22; display: none;
+    background: rgba(8,9,14,0.72); backdrop-filter: blur(2px);
+    align-items: center; justify-content: center; flex-direction: column;
+  }
+  #fieldkit.on { display: flex; }
+  #fieldkit h2 {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 24px; letter-spacing: 3px;
+    margin: 0 0 2px; color: var(--accent);
+  }
+  #fieldkit .lead { font-size: 11px; opacity: .5; letter-spacing: 2px; margin-bottom: 20px; }
+  #kitcards { display: flex; gap: 16px; }
+  .kcard {
+    width: 268px; padding: 18px; cursor: pointer; text-align: left;
+    background: #1b1e28; border: 2px solid #3a3f4f; border-radius: 5px;
+    display: flex; flex-direction: column; transition: transform .09s ease, border-color .09s ease;
+  }
+  .kcard:hover { transform: translateY(-4px); border-color: var(--accent); }
+  .kcard .kico {
+    width: 54px; height: 54px; margin-bottom: 10px;
+    background-image: url(./assets/icons.png);
+    background-size: 432px 270px; background-repeat: no-repeat;
+    filter: drop-shadow(0 2px 4px rgba(0,0,0,.55));
+  }
+  .kcard .kname {
+    font-family: Impact, "Arial Black", sans-serif; font-size: 23px; letter-spacing: 1px;
+    margin-bottom: 8px; line-height: 1.05;
+  }
+  .kcard .ktext { font-size: 12.5px; line-height: 1.6; opacity: .88; font-family: Georgia, serif; }
+  .kcard .kkey { margin-top: 12px; font-size: 10px; letter-spacing: 2px; opacity: .45; }
+  .kcard .khave { margin-top: 8px; font-size: 10.5px; letter-spacing: 1px; color: var(--accent); }
+  #kitskip {
+    margin-top: 22px; background: none; border: 1px solid #444a5c; color: #8d93a5;
+    padding: 8px 20px; font: inherit; font-size: 11.5px; cursor: pointer;
+    border-radius: 3px; letter-spacing: 1px;
+  }
+  #kitskip:hover { color: var(--ink); border-color: #6a7186; }
+  #kitheld {
+    position: fixed; left: 14px; bottom: 128px; z-index: 11;
+    display: none; flex-direction: column; gap: 3px; pointer-events: none;
+    font-size: 10.5px; letter-spacing: 1px;
+  }
+  #kitheld.on { display: flex; }
+  #kitheld .kh { color: var(--accent); opacity: .85; }
 
   /* ---- CO-OP: the lobby ---- */
   #lobby {
@@ -456,6 +563,15 @@
 <div id="corr"><div id="corrfill"></div></div>
 <div id="kit" class="panel" style="left:50%;bottom:84px;transform:translateX(-50%);min-width:340px;text-align:center;white-space:normal"></div>
 
+<div id="kitheld"></div>
+
+<div id="fieldkit">
+  <h2>FIELD KIT</h2>
+  <div class="lead">FOR THE REST OF THIS BLOCK</div>
+  <div id="kitcards"></div>
+  <button id="kitskip">LEAVE IT  [3]</button>
+</div>
+
 <div id="offer">
   <h2>THE PLAGUE OFFERS</h2>
   <div class="pity" id="pity"></div>
@@ -465,6 +581,7 @@
 
 <div id="runend">
   <canvas id="covershot"></canvas>
+  <div id="bankline"></div>
   <div class="rowbtn">
     <button class="again" id="again">NEW HERO</button>
     <button class="again ghost" id="savecover">SAVE COVER</button>
@@ -523,6 +640,17 @@
 </div>
 
 <button id="coopbtn">CO-OP</button>
+<button id="bankbtn">THE BANK</button>
+
+<div id="bank">
+  <h2>THE BANK</h2>
+  <div class="lead">SALVAGE OUTLIVES THE HERO. NOTHING HERE SELLS YOU DAMAGE, HEALTH OR SPEED &mdash;
+  it sells you a choice you did not have, or a reroll of one you did not like.</div>
+  <div id="bankbar">0</div>
+  <div id="bankstats"></div>
+  <div id="bankgrid"></div>
+  <button id="bankout">BACK</button>
+</div>
 
 <div id="party"></div>
 

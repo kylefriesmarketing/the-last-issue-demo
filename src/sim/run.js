@@ -21,7 +21,9 @@ import { sin, cos } from './lut.js';
 import { bodyFits } from './arena.js';
 import { rollOffer } from './mutations.js';
 import { stat } from './stats.js';
-import { OBJ, setupObjective, objectiveUpdate } from './objectives.js';
+import { OBJ, setupObjective, objectiveUpdate, setupKits, kitUpdate } from './objectives.js';
+import { clearKits } from './kits.js';
+import { recomputeStats } from './stats.js';
 import { eliteUpdate } from './elites.js';
 
 export const PHASE = { MISSION: 0, OFFER: 1, OVER: 2 };
@@ -47,6 +49,12 @@ export function startMission(world, p, kind) {
   world.missionStartTick = world.tick;
   setupObjective(world, p, kind === undefined ? OBJ.PURGE : kind);
   if (world.objKind === OBJ.PURGE) spawnRelay(world, p);
+  // CLEARED AT THE START of a mission, not the end of one. A run that ends
+  // mid-mission still has to draw its cover from a live world, and what the
+  // hero was holding when they fell is part of that.
+  clearKits(world);
+  for (let q = 0; q < world.playerCount; q++) recomputeStats(world, q);
+  setupKits(world, p);
 }
 
 // Place the relay somewhere the player has to walk to. Deterministic scan so two
@@ -100,6 +108,12 @@ export function runUpdate(world, p) {
     endRun(world, p, RESULT.DOWN);
     return;
   }
+
+  // Field kits are objective-agnostic: they are on the board whatever the
+  // mission is, so they are checked here rather than inside one objective.
+  // ⚠️ No early return: an open choice must never stop the objective from
+  // updating, or an unanswered one wedges the run. See step.js.
+  kitUpdate(world);
 
   // the hunt target is the only enemy that steers itself
   if (world.objKind === OBJ.HUNT) eliteUpdate(world, p);
